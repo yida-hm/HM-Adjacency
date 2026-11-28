@@ -38,12 +38,14 @@
 * { box-sizing: border-box; }
 html, body, #root { height: 100%; margin: 0; }
 body {
-  font: 14px/1.4 "HK Grotesk Pro", "HK Grotesk", "Hanken Grotesk", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-  color: var(--ink); background: var(--bg);
+  /* Longhands, not the font shorthand: the shorthand resets font-variant-ligatures, and the minifier may reorder. */
+  font-family: "HK Grotesk Pro", "HK Grotesk", "Hanken Grotesk", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  font-size: 14px; line-height: 1.4;
   /* HK Grotesk Pro as installed on office PCs drops a letter from its "ff" ligature ("Staff o fices"). */
   font-variant-ligatures: no-common-ligatures;
+  color: var(--ink); background: var(--bg);
 }
-button, select, input { font: inherit; color: inherit; font-variant-ligatures: inherit; }
+button, select, input { font: inherit; color: inherit; }
 button { cursor: pointer; }
 button:disabled { cursor: default; opacity: .45; }
 :focus-visible { outline: 2px solid var(--mid); outline-offset: 1px; }
