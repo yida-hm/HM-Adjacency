@@ -2,6 +2,7 @@ import { useMemo, useState, type Dispatch } from 'react';
 import { deptKey, departmentTotals, isEditable, lineArea, splitDeptKey as splitKey, totalNetArea } from '../model/project';
 import { LINE_TYPES, type LineType, type Project, type Space } from '../model/types';
 import type { Action } from '../state/store';
+import { useOpenColours } from './ColoursDialog';
 
 const m2 = (n: number) => n.toLocaleString('en-GB', { maximumFractionDigits: 1 });
 
@@ -13,6 +14,7 @@ interface Props {
 }
 
 export function SpacesView({ project, dispatch }: Props) {
+  const openColours = useOpenColours();
   const [query, setQuery] = useState('');
   const [showOut, setShowOut] = useState(true);
   const totals = useMemo(() => departmentTotals(project), [project]);
@@ -80,7 +82,7 @@ export function SpacesView({ project, dispatch }: Props) {
         </div>
 
         <div className="card">
-          <h3>Departments</h3>
+          <div className="card-head"><h3>Departments</h3><button className="btn small quiet" onClick={() => openColours()}>Colours…</button></div>
           <ul className="depts">
             {totals.flatMap((d, i) => {
               // Briefs with several facilities: show each facility once as a heading, not on every line.
@@ -90,9 +92,7 @@ export function SpacesView({ project, dispatch }: Props) {
               if (facility && facility !== prevFacility) items.push(<li key={`f-${facility}`} className="fac">{facility}</li>);
               items.push(
                 <li key={d.key} className={d.lines === 0 ? 'empty' : ''}>
-                  <label className="swatch" style={{ background: d.colour }} title="Change colour">
-                    <input type="color" value={d.colour} onChange={(e) => dispatch({ type: 'setColour', key: d.key, colour: e.target.value })} aria-label={`Colour for ${d.key}`} />
-                  </label>
+                  <button className="swatch" style={{ background: d.colour }} title="Change colour" aria-label={`Colour for ${d.key}`} onClick={() => openColours(d.key)} />
                   <span className="k" title={d.key}>{dept}</span>
                   <span className="a">{m2(d.area)} m²</span>
                   <span className="share"><i style={{ width: `${(d.area / maxDept) * 100}%`, background: d.colour }} /></span>

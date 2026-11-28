@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type Dispatch, type PointerEvent as RPointerEvent } from 'react';
+import { ColoursButton } from './ColoursDialog';
 import { endLabel, RATING_LABEL } from '../model/adjacency';
 import {
   addCore, blockLinks, bounds, CORE_REACH, coresForFloorLinks, DEFAULT_GRID, levelFit, polygonArea, rectangle, snapEdges, snapRect,
@@ -322,6 +323,7 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
               {[0.25, 0.5, 1, 1.2, 1.5, 3].map((g) => <option key={g} value={g}>{g} m</option>)}
             </select>
           </label>
+          <ColoursButton />
           <button className="btn small" onClick={() => setView(null)} disabled={!view}>Fit</button>
           <button className="btn small" onClick={() => exportAs('svg')}>SVG</button>
           <button className="btn small" onClick={() => exportAs('png')}>PNG</button>

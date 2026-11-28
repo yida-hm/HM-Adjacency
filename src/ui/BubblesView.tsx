@@ -1,4 +1,5 @@
 import type { Simulation } from 'd3-force';
+import { ColoursButton } from './ColoursDialog';
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type PointerEvent } from 'react';
 import { download } from '../io/browserFiles';
 import { endLabel, RATING_LABEL, refId } from '../model/adjacency';
@@ -327,6 +328,7 @@ export function BubblesView({ project, dispatch, onError }: Props) {
           <button className="btn small" onClick={() => unpin(pinned)} disabled={!pinned.length}>Unpin all{pinned.length ? ` (${pinned.length})` : ''}</button>
           <button className="btn small quiet" onClick={startAgain}>Start again</button>
           <span className="sep" />
+          <ColoursButton />
           <button className="btn small" onClick={() => setView(null)} disabled={!view}>Fit</button>
           <button className="btn small" onClick={downloadSvg} disabled={!graph.nodes.length}>SVG</button>
           <button className="btn small" onClick={downloadPng} disabled={!graph.nodes.length}>PNG</button>

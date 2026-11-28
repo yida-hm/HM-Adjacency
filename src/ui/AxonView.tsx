@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type Dispatch, type PointerEvent as RPointerEvent } from 'react';
+import { ColoursButton } from './ColoursDialog';
 import { buildAxon, CORNER_NAMES, DEFAULT_AXON, spreadLabels, type AxonScene, type XY } from '../model/axon';
 import { splitDeptKey } from '../model/project';
 import type { AxonSettings, Project } from '../model/types';
@@ -125,6 +126,7 @@ export function AxonView({ project, dispatch, onError }: { project: Project; dis
           <h2>Axon</h2>
           <OptionBar project={project} dispatch={dispatch} />
           <span className="sep" />
+          <ColoursButton />
           <button className="btn small" onClick={() => setView(null)} disabled={!view}>Fit</button>
           <button className="btn small" onClick={() => exportAs('svg')} disabled={empty}>SVG</button>
           <button className="btn small" onClick={() => exportAs('png')} disabled={empty}>PNG</button>

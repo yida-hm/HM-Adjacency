@@ -1,5 +1,6 @@
+import { normaliseHex, paletteById, PALETTES } from '../model/palettes';
 import { syncDepartments } from '../model/project';
-import { LINE_TYPES, type Adjacency, type AxonSettings, type BubbleLayout, type DesignOption, type Project, type Space } from '../model/types';
+import { LINE_TYPES, type Adjacency, type AxonSettings, type BubbleLayout, type Department, type DesignOption, type Project, type Space } from '../model/types';
 
 /** The project file: one JSON file that is both what you save and what the Revit button reads. */
 export function serializeProject(project: Project): string {
@@ -39,11 +40,25 @@ export function parseProject(json: string): Project {
     options: checkOptions(p.options),
     activeOption: typeof p.activeOption === 'string' ? p.activeOption : undefined,
     axon: p.axon && typeof p.axon === 'object' ? checkAxon(p.axon) : undefined,
-    departments: syncDepartments(Array.isArray(p.departments) ? p.departments : [], spaces),
+    palette: PALETTES.some((x) => x.id === p.palette) ? p.palette : undefined,
+    departments: syncDepartments(checkDepartments(p.departments), spaces, paletteById(p.palette)),
     spaces,
     createdAt: p.createdAt ?? now,
     updatedAt: p.updatedAt ?? now,
   };
+}
+
+/** Departments with a usable key and colour; a damaged colour is dropped so the department gets a new one. */
+function checkDepartments(raw: unknown): Department[] {
+  if (!Array.isArray(raw)) return [];
+  const out: Department[] = [];
+  for (const d of raw as Partial<Department>[]) {
+    if (!d || typeof d.key !== 'string' || typeof d.colour !== 'string') continue;
+    // Kept as written when it's already #rrggbb, so opening and saving a project doesn't change it.
+    const colour = /^#[0-9a-f]{6}$/i.test(d.colour) ? d.colour : normaliseHex(d.colour);
+    if (colour) out.push({ key: d.key, colour });
+  }
+  return out;
 }
 
 const isEnd = (r: unknown) => typeof r === 'string' && /^[ds]:./.test(r);

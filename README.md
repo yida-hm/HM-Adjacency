@@ -50,7 +50,8 @@ To remove the junction, use `cmd /c rmdir node_modules`. That removes only the l
 ```
 src/model/       the project model: spaces, departments, totals (no browser code; unit-tested)
   types.ts       Space, Department, Project
-  project.ts     department colours, totals, IDs, which spaces can be edited
+  project.ts     departments, totals, IDs, which spaces can be edited
+  palettes.ts    department colour palettes (preset and custom colours)
   sourceMerge.ts re-importing a source: match by ID, report what changed, flag what's gone
   briefMerge.ts  bringing in a (new revision of an) HM Brief, matched by Brief ID
   revitMerge.ts  bringing in a (newer) Revit rooms export, matched by Revit UniqueId
@@ -191,6 +192,20 @@ python -I tools/extract_dfe_models.py <Schedule_of_Spaces.xlsx> src/data/dfeMode
   bubble diagram.
 - **Downloads** (Q31): SVG and PNG of the view; no 3D model export.
 
+## Department colours
+
+*Colours* (on the Spaces page's Departments card, and in the Bubbles, Stacking, Block plan and Axon toolbars) opens
+one dialog for every stage and download:
+
+- **Palettes**: Standard (the default), Bright, Soft (pastels), Muted, Colour-blind safe (Okabe–Ito), Earth, Warm,
+  Cool and Greyscale. Choosing one recolours every department in order; with more departments than colours they
+  come round again lighter, then darker. Colours within a palette are kept clearly apart (tested).
+- **One department**: pick another colour of the palette, a lighter or darker one, or any colour (colour picker or a
+  typed hex code). A department sharing its colour with another is pointed out.
+- Nothing changes until *Apply*. The palette is saved with the project, so departments added later take its colours.
+- Labels are dark with a white halo, so they read on pale and dark colours alike. Greyscale with one or two
+  departments picked out in colour is useful for talking a client through one part of the brief.
+
 ## The project file
 
 `<Project name> - HM Adjacency.json`, `format: "hm-adjacency"`, version 1:
@@ -199,6 +214,7 @@ python -I tools/extract_dfe_models.py <Schedule_of_Spaces.xlsx> src/data/dfeMode
 info         { name, jobNumber?, client? }
 brief?       { fileName, revision?, importedAt }     the HM Brief it was built from
 departments  [ { key, colour } ]                      key = "Facility › Department" when the brief has facilities
+palette?     "standard" | "bright" | "soft" | …        the palette last applied; new departments take colours from it
 spaces       [ { id, source, name, facility, department, lineType, quantity, areaEach, status, included,
                  clientRef?, partOf?, maxArea?, areaNote?, preferredLevel?, existingRoom?,
                  clientAdjacencies?, missingFromBrief? } ]

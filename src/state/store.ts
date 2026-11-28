@@ -14,7 +14,8 @@ export type Action =
   | { type: 'updateSpace'; id: string; patch: Partial<Space> }
   | { type: 'addSpace'; department: string; facility?: string }
   | { type: 'deleteSpace'; id: string }
-  | { type: 'setColour'; key: string; colour: string }
+  /** New colours for some or all departments, and the palette they came from (Colours dialog). */
+  | { type: 'setColours'; colours: Record<string, string>; palette?: string }
   | { type: 'setRating'; a: EndRef; b: EndRef; rating: Rating | null; source?: Adjacency['source'] }
   | { type: 'removeAdjacencies'; entries: Adjacency[] }
   | { type: 'acceptSuggestions'; items: { a: EndRef; b: EndRef; rating: Rating; note: string }[] }
@@ -41,8 +42,12 @@ function apply(project: Project, action: Action): Project {
       return touch({ ...project, spaces: [...project.spaces, newManualSpace(project.spaces, action.department, action.facility)] });
     case 'deleteSpace':
       return touch({ ...project, spaces: project.spaces.filter((s) => s.id !== action.id) });
-    case 'setColour':
-      return touch({ ...project, departments: project.departments.map((d) => (d.key === action.key ? { ...d, colour: action.colour } : d)) });
+    case 'setColours':
+      return touch({
+        ...project,
+        ...(action.palette ? { palette: action.palette } : {}),
+        departments: project.departments.map((d) => (action.colours[d.key] ? { ...d, colour: action.colours[d.key] } : d)),
+      });
     case 'setRating':
       return touch({ ...project, adjacencies: setRating(project.adjacencies, action.a, action.b, action.rating, action.source ?? 'user') });
     case 'removeAdjacencies':

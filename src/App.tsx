@@ -15,6 +15,7 @@ import { PresetDialog, PresetsCard, SuggestionsCard } from './ui/MatrixTools';
 import { AxonView } from './ui/AxonView';
 import { BlockPlanView } from './ui/BlockPlanView';
 import { BubblesView } from './ui/BubblesView';
+import { ColoursContext, ColoursDialog } from './ui/ColoursDialog';
 import { MatrixView } from './ui/MatrixView';
 import { SpacesView } from './ui/SpacesView';
 import { StackingView } from './ui/StackingView';
@@ -43,6 +44,7 @@ export function App() {
   const [menu, setMenu] = useState(false);
   const [generator, setGenerator] = useState(false);
   const [preset, setPreset] = useState<Preset | null>(null);
+  const [colours, setColours] = useState<{ focus?: string } | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -148,6 +150,7 @@ export function App() {
   const empty = project.spaces.length === 0;
 
   return (
+    <ColoursContext.Provider value={(focus?: string) => setColours({ focus })}>
     <div className="app">
       <header className="bar">
         <img className="logo" src={logo} alt="Holmes Miller" />
@@ -212,7 +215,12 @@ export function App() {
           />
         </Suspense>
       )}
+      {colours && (
+        <ColoursDialog project={project} focus={colours.focus} onCancel={() => setColours(null)}
+          onApply={(c, palette) => { dispatch({ type: 'setColours', colours: c, palette }); setColours(null); setToast({ text: 'Department colours changed' }); }} />
+      )}
       {toast && <div className={`toast${toast.error ? ' error' : ''}`} role="status">{toast.text}</div>}
     </div>
+    </ColoursContext.Provider>
   );
 }

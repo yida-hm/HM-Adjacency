@@ -16,6 +16,7 @@ export function svgMarkup(svg: SVGSVGElement, w: number, h: number, title?: stri
   el.setAttribute('height', String(h));
   el.setAttribute('viewBox', `0 0 ${w} ${h}`);
   el.setAttribute('font-family', FONT);
+  el.setAttribute('style', 'font-variant-ligatures: no-common-ligatures');
   const bg = document.createElementNS(ns, 'rect');
   bg.setAttribute('width', String(w)); bg.setAttribute('height', String(h)); bg.setAttribute('fill', '#fff');
   el.insertBefore(bg, el.firstChild);

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type Dispatch, type PointerEvent as RPointerEvent } from 'react';
+import { ColoursButton } from './ColoursDialog';
 import { endLabel } from '../model/adjacency';
 import { activeOption, addLevel, removeLevel, updateLevel, withOption } from '../model/options';
 import { deptKey, splitDeptKey } from '../model/project';
@@ -126,6 +127,7 @@ export function StackingView({ project, dispatch }: { project: Project; dispatch
           <OptionBar project={project} dispatch={dispatch} />
           <span className="sep" />
           <button className="btn small" onClick={() => edit(addLevel)}>Add a level</button>
+          <ColoursButton />
         </div>
         <div className="stack-diagram">
           {[...summary.levels].reverse().map((row) => (

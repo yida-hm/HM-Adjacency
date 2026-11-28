@@ -213,6 +213,8 @@ export interface Project {
   presetsApplied?: { name: string; appliedAt: string }[];
   /** The bubble diagram (stage 3). */
   bubbles?: BubbleLayout;
+  /** The department colour palette last applied (palettes.ts); new departments take their colour from it. */
+  palette?: string;
   /** Net-to-gross factor; when not set, the BB103 generator's suggestion or 1.45. */
   grossing?: Grossing;
   /** Design options A, B, C… for stacking, block plan and axon (stages 4–6). */

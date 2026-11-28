@@ -40,8 +40,10 @@ html, body, #root { height: 100%; margin: 0; }
 body {
   font: 14px/1.4 "HK Grotesk Pro", "HK Grotesk", "Hanken Grotesk", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   color: var(--ink); background: var(--bg);
+  /* HK Grotesk Pro as installed on office PCs drops a letter from its "ff" ligature ("Staff o fices"). */
+  font-variant-ligatures: no-common-ligatures;
 }
-button, select, input { font: inherit; color: inherit; }
+button, select, input { font: inherit; color: inherit; font-variant-ligatures: inherit; }
 button { cursor: pointer; }
 button:disabled { cursor: default; opacity: .45; }
 :focus-visible { outline: 2px solid var(--mid); outline-offset: 1px; }
@@ -361,3 +363,44 @@ svg.plan { background: #fff; }
 .slider { display: flex; flex-direction: column; gap: 2px; margin: 8px 0; font-size: 13px; color: var(--ink-2); }
 .slider span { display: flex; justify-content: space-between; }
 .slider input { width: 100%; }
+
+/* ---- department colours dialog ---- */
+.card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.card-head h3 { margin: 0; }
+button.swatch { display: block; }
+.dialog .content.colours { display: grid; grid-template-columns: 300px 1fr; gap: 20px; overflow: hidden; min-height: 0; flex: 1; }
+.colours > div { overflow-y: auto; min-height: 0; padding-right: 4px; }
+.colours h4 { margin: 8px 0 6px; }
+.pals { display: flex; flex-direction: column; gap: 6px; }
+.pal { text-align: left; background: var(--card); border: 1px solid var(--hair); border-radius: 12px; padding: 7px 10px; cursor: pointer; display: grid; gap: 1px; }
+.pal:hover { border-color: #c5d0db; }
+.pal.on { border-color: var(--blue); box-shadow: 0 0 0 1px var(--blue); }
+.pal b { color: var(--navy); font-size: 14px; }
+.pal small { color: var(--mute); font-size: 12px; line-height: 1.3; }
+.pal .strip { display: flex; height: 16px; border-radius: 4px; overflow: hidden; margin-bottom: 4px; }
+.pal .strip i { flex: 1; }
+.cbar { display: flex; height: 22px; border-radius: 6px; overflow: hidden; border: 1px solid var(--hair); }
+.cbar i { flex: none; border-right: 1px solid rgba(255,255,255,.8); }
+.cgrid { display: grid; grid-template-columns: minmax(0, 1fr) 260px; gap: 16px; align-items: start; margin-top: 4px; }
+.cdepts { list-style: none; margin: 0; padding: 0; }
+.cdepts li { margin: 0; }
+.cdepts button { width: 100%; display: flex; align-items: center; gap: 8px; text-align: left; background: transparent; border: 0; border-radius: 8px; padding: 5px 8px; cursor: pointer; color: var(--ink); font-size: 14px; }
+.cdepts button:hover { background: var(--tint); }
+.cdepts button.on { background: var(--tint); box-shadow: inset 3px 0 0 var(--blue); }
+.cdepts .chip, .cpick .chip { flex: none; width: 16px; height: 16px; border-radius: 4px; border: 1px solid rgba(0,0,0,.12); }
+.cpick .chip.big { width: 22px; height: 22px; border-radius: 6px; }
+.cdepts .k { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cdepts small { color: var(--mute); }
+.cpick { border: 1px solid var(--hair); border-radius: 14px; padding: 10px 12px; position: sticky; top: 0; background: var(--card); }
+.swatches { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; }
+.swatches.lighter { margin-top: 6px; grid-template-columns: repeat(12, 1fr); gap: 3px; }
+.swatches .sw { aspect-ratio: 1; border-radius: 6px; border: 1px solid rgba(0,0,0,.12); cursor: pointer; padding: 0; }
+.swatches.lighter .sw { border-radius: 3px; }
+.swatches .sw:hover { transform: scale(1.08); }
+.swatches .sw.on { outline: 2px solid var(--navy); outline-offset: 2px; }
+.custom { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.swatch.big { width: 34px; height: 34px; border-radius: 8px; }
+.swatch.big input { width: 48px; height: 48px; }
+.custom .hex { width: 92px; border: 1px solid var(--hair); border-radius: 8px; padding: 5px 8px; font: inherit; font-variant-numeric: tabular-nums; text-transform: uppercase; }
+.cpick .warn-text { color: var(--warn-ink); font-size: 12px; }
+@media (max-width: 860px) { .dialog .content.colours, .cgrid { grid-template-columns: 1fr; overflow-y: auto; } .colours > div { overflow: visible; } }
