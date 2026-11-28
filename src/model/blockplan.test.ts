@@ -1,0 +1,155 @@
+import { describe, expect, it } from 'vitest';
+import { deptRef, setRating } from './adjacency';
+import {
+  addCore, blockLinks, coresForFloorLinks, levelFit, pointInPolygon, polygonArea, rectangle, rectInPolygon, snapRect, stretchBlock,
+  suggestedFootprint, syncBlocks,
+} from './blockplan';
+import { createOption, normaliseOption } from './options';
+import { createProject, touch } from './project';
+import { moveRooms, setSpan } from './stacking';
+import type { Block, DesignOption, Project, Space } from './types';
+
+const sp = (id: string, department: string, areaEach: number, quantity = 1, extra: Partial<Space> = {}): Space => ({
+  id, source: 'brief', name: id, facility: '', department, lineType: 'Room', quantity, areaEach, status: 'new', included: true, ...extra,
+});
+const L = [{ x: 0, y: 0 }, { x: 20, y: 0 }, { x: 20, y: 10 }, { x: 10, y: 10 }, { x: 10, y: 20 }, { x: 0, y: 20 }]; // an L, 300 m²
+
+function school(): Project {
+  return touch({
+    ...createProject('T'), grossing: { factor: 1.5 },
+    spaces: [sp('K', 'Kitchen', 100), sp('D', 'Dining', 200), sp('H', 'Hall', 300), sp('C', 'Classrooms', 50, 4)],
+  });
+}
+const block = (o: DesignOption, dept: string, level = 'L1') => o.blocks!.find((b) => b.dept === dept && b.level === level)!;
+const place = (o: DesignOption, dept: string, x: number, y: number, level = 'L1'): DesignOption =>
+  ({ ...o, blocks: o.blocks!.map((b) => (b.dept === dept && b.level === level ? { ...b, x, y, placed: true } : b)) });
+
+describe('geometry', () => {
+  it('measures and tests outlines', () => {
+    expect(polygonArea(L)).toBe(300);
+    expect(pointInPolygon({ x: 5, y: 15 }, L)).toBe(true);
+    expect(pointInPolygon({ x: 15, y: 15 }, L)).toBe(false);
+    expect(rectInPolygon({ x: 0, y: 0, w: 20, h: 10 }, L)).toBe(true);
+    expect(rectInPolygon({ x: 5, y: 5, w: 10, h: 10 }, L)).toBe(false); // crosses the inside corner
+  });
+});
+
+describe('blocks', () => {
+  it('makes one block per department per level, at its area grossed up, waiting in a tray east of the footprint', () => {
+    const p = school();
+    let o = createOption(p);
+    o = normaliseOption(p, { ...o, footprints: { L1: rectangle(30, 20) } });
+    expect(o.blocks!.map((b) => b.dept)).toEqual(['Kitchen', 'Dining', 'Hall', 'Classrooms']);
+    const k = block(o, 'Kitchen');
+    expect(k.w * k.h).toBeCloseTo(150, 1);
+    expect(k.placed).toBeUndefined();
+    expect(Math.min(...o.blocks!.map((b) => b.x))).toBeGreaterThanOrEqual(38); // tray starts 8 m east of the footprint
+    for (const b of o.blocks!) expect(b.y + b.h).toBeLessThanOrEqual(20.001);
+  });
+
+  it('leaves the other blocks in the tray where they are when one is placed, and sends a block back to the tray', () => {
+    const p = school();
+    const o = normaliseOption(p, { ...createOption(p), footprints: { L1: rectangle(30, 20) } });
+    const before = o.blocks!.filter((b) => b.dept !== 'Kitchen');
+    const after = normaliseOption(p, place(o, 'Kitchen', 0, 0));
+    expect(after.blocks!.filter((b) => b.dept !== 'Kitchen')).toEqual(before);
+    const back = normaliseOption(p, { ...after, blocks: after.blocks!.map((b) => (b.dept === 'Kitchen' ? { ...b, placed: undefined } : b)) });
+    expect(block(back, 'Kitchen').x).toBeGreaterThanOrEqual(38); // moved out of the footprint into the tray
+  });
+
+  it('keeps a placed block where it is and resizes it about its centre when its area changes', () => {
+    const p = school();
+    let o = place(createOption(p), 'Classrooms', 10, 10);
+    o = { ...o, blocks: o.blocks!.map((b) => (b.dept === 'Classrooms' ? { ...b, w: 20, h: 15 } : b)) }; // 300 m², 4:3
+    o = syncBlocks(p, moveRooms(o, ['C'], 'L1', 'L2'));
+    expect(o.blocks!.some((b) => b.dept === 'Classrooms' && b.level === 'L1')).toBe(false);
+    const p2 = touch({ ...p, spaces: p.spaces.map((s) => (s.id === 'C' ? { ...s, quantity: 6 } : s)) });
+    let o2 = place(createOption(p2), 'Classrooms', 10, 10);
+    o2 = { ...o2, blocks: o2.blocks!.map((b) => (b.dept === 'Classrooms' && b.level === 'L1' ? { ...b, w: 30, h: 15 } : b)) }; // 450, 2:1
+    const resized = block(normaliseOption(p, o2), 'Classrooms'); // the brief is back to 4 rooms: 300 m²
+    expect(resized.w * resized.h).toBeCloseTo(300, 1);
+    expect(resized.w / resized.h).toBeCloseTo(2);
+    expect(resized.x + resized.w / 2).toBeCloseTo(25);
+    expect(resized.placed).toBe(true);
+  });
+
+  it('gives an upper level a block for the void over a double-height space below', () => {
+    const p = school();
+    const o = syncBlocks(p, setSpan(createOption(p), 'H', 2));
+    const v = block(o, 'Hall', 'L2');
+    expect(v.w * v.h).toBeCloseTo(450, 1);
+  });
+
+  it('stretches a block by one edge, keeping its area and the opposite sides fixed', () => {
+    const b: Block = { dept: 'X', level: 'L1', x: 0, y: 0, w: 10, h: 10, placed: true };
+    const wide = stretchBlock(b, 'e', 20);
+    expect(wide).toMatchObject({ x: 0, w: 20, h: 5, y: 5 }); // north edge stays at 10
+    const tall = stretchBlock(b, 's', -10);
+    expect(tall).toMatchObject({ x: 0, h: 20, w: 5, y: -10 });
+    expect(stretchBlock(b, 'w', 9.5).w).toBe(2); // no thinner than 2 m
+  });
+
+  it('snaps a moved block to a nearby edge, else to the grid', () => {
+    const r = { x: 10.3, y: 4.9, w: 5, h: 5 };
+    expect(snapRect(r, [15.6], [], 0.5, 0.5)).toMatchObject({ x: 10.6, y: 5 }); // right edge to 15.6, y to the grid
+    expect(snapRect(r, [30], [], 0.5, 0.5)).toMatchObject({ x: 10.5 });
+  });
+});
+
+describe('fit and rules', () => {
+  function planned() {
+    let p = school();
+    p = { ...p, adjacencies: setRating(setRating([], deptRef('Kitchen'), deptRef('Dining'), 'E'), deptRef('Kitchen'), deptRef('Classrooms'), 'A') };
+    let o = syncBlocks(p, { ...createOption(p), footprints: { L1: rectangle(40, 30) } });
+    o = place(o, 'Kitchen', 0, 0);     // 150 m²
+    o = place(o, 'Classrooms', 13, 0); // touching the kitchen if the kitchen is 12.25 wide... checked below by gap
+    o = place(o, 'Dining', 0, 25);     // far from the kitchen
+    return { p, o };
+  }
+
+  it('reports what fits, what sticks out, what overlaps and what is still in the tray', () => {
+    const { o } = planned();
+    const fit = levelFit(o, 'L1');
+    expect(fit.footprint).toBe(1200);
+    expect(fit.blocks).toBeCloseTo(1200, 0); // (100 + 200 + 300 + 200) net × 1.5
+    expect(fit.unplaced).toEqual(['Hall']);
+    expect(fit.outside).toEqual(['Dining']); // 25 + 17.3 > 30
+    expect(fit.overlaps).toEqual([]);
+  });
+
+  it('flags Essential blocks apart and Avoid blocks close', () => {
+    const { p, o } = planned();
+    const links = blockLinks(p, o, 'L1');
+    expect(links.find((l) => l.rating === 'E')).toMatchObject({ a: 'Dining', b: 'Kitchen', status: 'too-far' });
+    expect(links.find((l) => l.rating === 'A')).toMatchObject({ a: 'Classrooms', b: 'Kitchen', status: 'too-close' });
+  });
+
+  it('adds cores at the middle of the footprint and finds one serving an Essential pair between floors', () => {
+    let { p, o } = planned();
+    o = syncBlocks(p, moveRooms(o, ['D'], 'L1', 'L2'));
+    o = place(o, 'Dining', 0, 0, 'L2');
+    o = addCore(o, 'stair');
+    expect(o.cores![0]).toMatchObject({ id: 'C1', kind: 'stair', name: 'Stair 1', x: 16.5, y: 13.5 });
+    o = { ...o, cores: o.cores!.map((c) => ({ ...c, x: 30, y: 25 })) };
+    expect(coresForFloorLinks(p, o)[0].core).toBeUndefined(); // over 10 m from the kitchen
+    o = { ...o, cores: o.cores!.map((c) => ({ ...c, x: 13, y: 0 })) };
+    expect(coresForFloorLinks(p, o)[0].core?.id).toBe('C1');
+  });
+
+  it('suggests a footprint big enough for the largest level', () => {
+    const { o } = planned();
+    const fp = suggestedFootprint(o);
+    expect(polygonArea(fp)).toBeGreaterThanOrEqual(levelFit(o, 'L1').needed);
+  });
+});
+
+describe('the sample file the Revit button is tested with', () => {
+  it('opens unchanged: its blocks match the stacking and grossing', async () => {
+    const { parseProject } = await import('../io/projectFile');
+    const { normaliseOptions } = await import('./options');
+    const sample = (await import('../../test-data/sample-project-blocks.json')).default;
+    const p = parseProject(JSON.stringify(sample));
+    expect(normaliseOptions(p).options).toEqual(p.options);
+    expect(p.options![0].blocks!.filter((b) => b.placed)).toHaveLength(4);
+  });
+});

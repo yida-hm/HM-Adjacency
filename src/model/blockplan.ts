@@ -1,0 +1,325 @@
+import { endDepartment, spaceIndex } from './adjacency';
+import { AVOID_MIN_GAP, ESSENTIAL_MAX_GAP } from './bubbles';
+import { blockArea, essentialsBetweenFloors, summarise, type FloorLink, type StackingSummary } from './stacking';
+import type { Block, Core, DesignOption, Point, Project, Rating } from './types';
+
+/**
+ * The department block plan (stage 5, Q26, Q27, Q34). One rectangle per department per level, its area the
+ * department's grossed-up area on that level; stretching keeps the area. Metres, x east, y north. No auto-arrange:
+ * blocks the user hasn't placed wait in a tray beside the footprint.
+ */
+
+export const DEFAULT_GRID = 0.5;
+/** Default core sizes (Q34), to be confirmed: a two-flight school stair and an 8-person lift shaft. */
+export const CORE_SIZE: Record<Core['kind'], { w: number; h: number; name: string }> = {
+  stair: { w: 6.6, h: 3.0, name: 'Stair' },
+  lift: { w: 2.5, h: 2.5, name: 'Lift' },
+};
+/** A core serves an Essential pair between floors when it's within this distance of both departments' blocks (Q10). */
+export const CORE_REACH = 10;
+const MIN_SIDE = 2;
+
+export type Rect = { x: number; y: number; w: number; h: number };
+
+// ---- geometry ----
+
+export function polygonArea(pts: Point[]): number {
+  let a = 0;
+  for (let i = 0; i < pts.length; i++) { const p = pts[i], q = pts[(i + 1) % pts.length]; a += p.x * q.y - q.x * p.y; }
+  return Math.abs(a) / 2;
+}
+
+export function bounds(pts: Point[]): Rect {
+  const xs = pts.map((p) => p.x), ys = pts.map((p) => p.y);
+  const x = Math.min(...xs), y = Math.min(...ys);
+  return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y };
+}
+
+export const rectangle = (w: number, d: number, x = 0, y = 0): Point[] => [{ x, y }, { x: x + w, y }, { x: x + w, y: y + d }, { x, y: y + d }];
+export const rectPoints = (r: Rect): Point[] => rectangle(r.w, r.h, r.x, r.y);
+
+export function pointInPolygon(p: Point, pts: Point[]): boolean {
+  let inside = false;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    const a = pts[i], b = pts[j];
+    if ((a.y > p.y) !== (b.y > p.y) && p.x < ((b.x - a.x) * (p.y - a.y)) / (b.y - a.y) + a.x) inside = !inside;
+  }
+  return inside;
+}
+
+/** The rectangle lies within the outline (to 5 cm). */
+export function rectInPolygon(r: Rect, pts: Point[]): boolean {
+  const e = 0.05;
+  const inner = { x: r.x + e, y: r.y + e, w: r.w - 2 * e, h: r.h - 2 * e };
+  if (!rectPoints(inner).every((p) => pointInPolygon(p, pts))) return false;
+  return !pts.some((p) => p.x > inner.x && p.x < inner.x + inner.w && p.y > inner.y && p.y < inner.y + inner.h);
+}
+
+/** Edge-to-edge distance between two rectangles; 0 when they touch or overlap. */
+export function rectGap(a: Rect, b: Rect): number {
+  const dx = Math.max(0, b.x - (a.x + a.w), a.x - (b.x + b.w));
+  const dy = Math.max(0, b.y - (a.y + a.h), a.y - (b.y + b.h));
+  return Math.hypot(dx, dy);
+}
+
+export function overlapArea(a: Rect, b: Rect): number {
+  const w = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
+  const h = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
+  return w > 0 && h > 0 ? w * h : 0;
+}
+
+const round = (v: number) => Math.round(v * 1000) / 1000;
+
+// ---- blocks ----
+
+/** Block area per department on each level ("levelId|dept" → m²). */
+export function blockTargets(project: Project, option: DesignOption, summary: StackingSummary = summarise(project, option)): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const row of summary.levels) {
+    for (const d of row.depts) {
+      const a = blockArea(d, summary.spread);
+      if (a > 0.01) out.set(`${row.level.id}|${d.dept}`, a);
+    }
+  }
+  return out;
+}
+
+/** The block at a new area, keeping its proportions and centre. */
+export function resizeBlock<T extends Rect>(b: T, area: number): T {
+  const aspect = b.w / b.h;
+  const w = Math.sqrt(area * aspect), h = area / w;
+  return { ...b, x: round(b.x + (b.w - w) / 2), y: round(b.y + (b.h - h) / 2), w: round(w), h: round(h) };
+}
+
+/**
+ * Stretches a block by one edge to a new position, keeping its area (Q27): moving the east or west edge changes
+ * the width and the height follows, with the north edge fixed; moving the north or south edge changes the height
+ * and the width follows, with the west edge fixed.
+ */
+export function stretchBlock<T extends Rect>(b: T, edge: 'n' | 's' | 'e' | 'w', to: number): T {
+  const area = b.w * b.h;
+  const top = b.y + b.h;
+  if (edge === 'e' || edge === 'w') {
+    const right = b.x + b.w;
+    const w = Math.min(area / MIN_SIDE, Math.max(MIN_SIDE, edge === 'e' ? to - b.x : right - to));
+    const h = area / w;
+    return { ...b, x: round(edge === 'e' ? b.x : right - w), w: round(w), h: round(h), y: round(top - h) };
+  }
+  const h = Math.min(area / MIN_SIDE, Math.max(MIN_SIDE, edge === 'n' ? to - b.y : top - to));
+  const w = area / h;
+  return { ...b, y: round(edge === 'n' ? b.y : top - h), h: round(h), w: round(w) };
+}
+
+function footprintBounds(option: DesignOption, level: string): Rect | undefined {
+  const fp = option.footprints?.[level];
+  if (fp?.length) return bounds(fp);
+  const placed = (option.blocks ?? []).filter((b) => b.level === level && b.placed);
+  if (!placed.length) return undefined;
+  return bounds(placed.flatMap(rectPoints));
+}
+
+/**
+ * Finds tray places for blocks that need one (new blocks, and waiting blocks not east of the footprint): rows to the
+ * east of the footprint, below the blocks already waiting there. Blocks already in the tray stay where they are,
+ * so placing one block doesn't shuffle the rest.
+ */
+function packTray(option: DesignOption, level: string, blocks: Block[], needs: Set<Block>): Block[] {
+  if (!blocks.some((b) => needs.has(b))) return blocks;
+  const fb = footprintBounds({ ...option, blocks }, level) ?? { x: 0, y: 0, w: 0, h: 0 };
+  const maxW = Math.max(40, fb.w);
+  const x0 = fb.x + fb.w + 8;
+  const waiting = blocks.filter((b) => b.level === level && !b.placed && !needs.has(b));
+  let rowTop = waiting.length ? Math.min(...waiting.map((b) => b.y)) - 3 : fb.y + fb.h;
+  let x = x0, rowH = 0;
+  return blocks.map((b) => {
+    if (b.level !== level || !needs.has(b)) return b;
+    if (x > x0 && x + b.w > x0 + maxW) { x = x0; rowTop -= rowH + 3; rowH = 0; }
+    const placed = { ...b, x: round(x), y: round(rowTop - b.h) };
+    x += b.w + 3;
+    rowH = Math.max(rowH, b.h);
+    return placed;
+  });
+}
+
+/**
+ * Keeps the blocks in step with the stacking: one per department per level, at its current area. Existing blocks
+ * keep their proportions and centre; new ones are square and go in the tray; blocks for departments no longer on
+ * a level are removed.
+ */
+export function syncBlocks(project: Project, option: DesignOption): DesignOption {
+  const targets = blockTargets(project, option);
+  const levels = new Set(option.levels.map((l) => l.id));
+  const seen = new Set<string>();
+  let blocks: Block[] = [];
+  for (const b of option.blocks ?? []) {
+    const k = `${b.level}|${b.dept}`;
+    const area = targets.get(k);
+    if (!area || seen.has(k) || !levels.has(b.level)) continue;
+    seen.add(k);
+    blocks.push(Math.abs(b.w * b.h - area) > Math.max(0.05, area * 1e-4) ? resizeBlock(b, area) : b); // sizes are rounded to 1 mm
+  }
+  const needs = new Set<Block>();
+  for (const [k, area] of targets) {
+    if (seen.has(k)) continue;
+    const i = k.indexOf('|');
+    const side = round(Math.sqrt(area));
+    const b: Block = { dept: k.slice(i + 1), level: k.slice(0, i), x: 0, y: 0, w: side, h: side };
+    blocks.push(b);
+    needs.add(b);
+  }
+  for (const l of option.levels) {
+    const fb = footprintBounds({ ...option, blocks }, l.id);
+    // The tray is always east of the footprint: a waiting block anywhere else (sent back from the plan, or there
+    // before the footprint was drawn or grew) gets a new tray place.
+    if (fb) for (const b of blocks) if (b.level === l.id && !b.placed && b.x < fb.x + fb.w + 8 - 0.01) needs.add(b);
+    blocks = packTray(option, l.id, blocks, needs);
+  }
+  const cores = option.cores ?? [];
+  const next: DesignOption = { ...option, blocks };
+  if (!blocks.length) delete next.blocks;
+  if (!cores.length) delete next.cores;
+  return next;
+}
+
+/** Puts a block back in the tray. */
+export const unplace = (b: Block): Block => { const { placed: _p, ...rest } = b; return rest; };
+
+// ---- snapping ----
+
+/** Snaps a moving edge: to the nearest other edge within `tol`, else to the grid. */
+export function snapValue(v: number, edges: number[], grid: number, tol: number): number {
+  let best = v, dist = tol;
+  for (const e of edges) if (Math.abs(e - v) < dist) { best = e; dist = Math.abs(e - v); }
+  return dist < tol ? best : Math.round(v / grid) * grid;
+}
+
+/** Snaps a rectangle being moved: whichever of its edges is closest to another edge, else its corner to the grid. */
+export function snapRect<T extends Rect>(r: T, xs: number[], ys: number[], grid: number, tol: number): T {
+  const pick = (lo: number, size: number, edges: number[]) => {
+    let best: number | undefined, dist = tol;
+    for (const e of edges) {
+      if (Math.abs(e - lo) < dist) { best = e; dist = Math.abs(e - lo); }
+      if (Math.abs(e - (lo + size)) < dist) { best = e - size; dist = Math.abs(e - (lo + size)); }
+    }
+    return best ?? Math.round(lo / grid) * grid;
+  };
+  return { ...r, x: round(pick(r.x, r.w, xs)), y: round(pick(r.y, r.h, ys)) };
+}
+
+/** Edges on a level to snap to: blocks (other than `except`), cores and footprint corners. */
+export function snapEdges(option: DesignOption, level: string, except?: Rect): { xs: number[]; ys: number[] } {
+  const xs: number[] = [], ys: number[] = [];
+  for (const r of [...(option.blocks ?? []).filter((b) => b.level === level && b.placed), ...(option.cores ?? [])]) {
+    if (r === except) continue;
+    xs.push(r.x, r.x + r.w); ys.push(r.y, r.y + r.h);
+  }
+  for (const p of option.footprints?.[level] ?? []) { xs.push(p.x); ys.push(p.y); }
+  return { xs, ys };
+}
+
+// ---- cores ----
+
+export function addCore(option: DesignOption, kind: Core['kind']): DesignOption {
+  const cores = option.cores ?? [];
+  let n = 1;
+  while (cores.some((c) => c.id === `C${n}`)) n++;
+  const size = CORE_SIZE[kind];
+  const count = cores.filter((c) => c.kind === kind).length + 1;
+  const fb = footprintBounds(option, option.levels[0]?.id ?? '') ?? { x: 0, y: 0, w: 0, h: 0 };
+  const core: Core = {
+    id: `C${n}`, kind, name: `${size.name} ${count}`, w: size.w, h: size.h,
+    x: round(Math.round((fb.x + fb.w / 2 - size.w / 2) / DEFAULT_GRID) * DEFAULT_GRID),
+    y: round(Math.round((fb.y + fb.h / 2 - size.h / 2) / DEFAULT_GRID) * DEFAULT_GRID),
+  };
+  return { ...option, cores: [...cores, core] };
+}
+
+// ---- fit and rules ----
+
+export interface LevelFit {
+  footprint: number;
+  blocks: number;
+  cores: number;
+  /** Blocks and cores: the floor area the level needs (voids included in their block). */
+  needed: number;
+  /** Departments whose block isn't placed yet. */
+  unplaced: string[];
+  /** Placed blocks that stick out of the footprint. */
+  outside: string[];
+  /** Pairs of placed blocks (or a block and a core) that overlap. */
+  overlaps: [string, string][];
+}
+
+export function levelFit(option: DesignOption, level: string): LevelFit {
+  const fp = option.footprints?.[level];
+  const blocks = (option.blocks ?? []).filter((b) => b.level === level);
+  const cores = option.cores ?? [];
+  const placed = blocks.filter((b) => b.placed);
+  const items: { name: string; r: Rect }[] = [...placed.map((b) => ({ name: b.dept, r: b })), ...cores.map((c) => ({ name: c.name, r: c }))];
+  const overlaps: [string, string][] = [];
+  for (let i = 0; i < items.length; i++) for (let j = i + 1; j < items.length; j++) if (overlapArea(items[i].r, items[j].r) > 0.05) overlaps.push([items[i].name, items[j].name]);
+  const blockArea = blocks.reduce((a, b) => a + b.w * b.h, 0);
+  const coreArea = cores.reduce((a, c) => a + c.w * c.h, 0);
+  return {
+    footprint: fp ? polygonArea(fp) : 0,
+    blocks: blockArea, cores: coreArea, needed: blockArea + coreArea,
+    unplaced: blocks.filter((b) => !b.placed).map((b) => b.dept),
+    outside: fp ? placed.filter((b) => !rectInPolygon(b, fp)).map((b) => b.dept) : [],
+    overlaps,
+  };
+}
+
+export interface BlockLink {
+  a: string;
+  b: string;
+  rating: Rating;
+  /** Edge-to-edge gap between the two blocks, metres. */
+  gap: number;
+  status: 'ok' | 'too-far' | 'too-close' | 'n/a';
+}
+
+/**
+ * Adjacency between placed blocks on a level, from every matrix entry between their departments (a positive
+ * rating beats Avoid, as in the matrix roll-up), checked like the bubbles: Essential more than 3 m apart is red,
+ * Avoid less than 6 m apart amber.
+ */
+export function blockLinks(project: Project, option: DesignOption, level: string): BlockLink[] {
+  const placed = new Map((option.blocks ?? []).filter((b) => b.level === level && b.placed).map((b) => [b.dept, b]));
+  const spaces = spaceIndex(project);
+  const pairs = new Map<string, { a: string; b: string; ratings: Rating[] }>();
+  for (const e of project.adjacencies ?? []) {
+    const da = endDepartment(project, e.a, spaces), db = endDepartment(project, e.b, spaces);
+    if (!da || !db || da === db || !placed.has(da) || !placed.has(db)) continue;
+    const [a, b] = da < db ? [da, db] : [db, da];
+    const k = `${a}|${b}`;
+    const p = pairs.get(k) ?? { a, b, ratings: [] };
+    p.ratings.push(e.rating);
+    pairs.set(k, p);
+  }
+  return [...pairs.values()].map(({ a, b, ratings }) => {
+    const rating: Rating = ratings.includes('E') ? 'E' : ratings.includes('D') ? 'D' : 'A';
+    const gap = rectGap(placed.get(a)!, placed.get(b)!);
+    const status = rating === 'E' ? (gap > ESSENTIAL_MAX_GAP ? 'too-far' : 'ok') : rating === 'A' ? (gap < AVOID_MIN_GAP ? 'too-close' : 'ok') : 'n/a';
+    return { a, b, rating, gap, status };
+  });
+}
+
+/** Essential pairs between floors (Q10), each with whether a core is near both departments' blocks. */
+export function coresForFloorLinks(project: Project, option: DesignOption): (FloorLink & { core?: Core })[] {
+  const spaces = spaceIndex(project);
+  return essentialsBetweenFloors(project, option).map((f) => {
+    const da = endDepartment(project, f.entry.a, spaces), db = endDepartment(project, f.entry.b, spaces);
+    const blocksOf = (dept: string | undefined, levels: string[]) => (option.blocks ?? []).filter((b) => b.dept === dept && b.placed && levels.includes(b.level));
+    const ba = blocksOf(da, f.a), bb = blocksOf(db, f.b);
+    const core = (option.cores ?? []).find((c) => ba.some((b) => rectGap(c, b) <= CORE_REACH) && bb.some((b) => rectGap(c, b) <= CORE_REACH));
+    return { ...f, core };
+  });
+}
+
+/** A rectangular footprint sized for the largest level (blocks and cores), about 3:2, rounded up to the grid. */
+export function suggestedFootprint(option: DesignOption): Point[] {
+  const cores = (option.cores ?? []).reduce((a, c) => a + c.w * c.h, 0);
+  const need = Math.max(100, ...option.levels.map((l) => (option.blocks ?? []).filter((b) => b.level === l.id).reduce((a, b) => a + b.w * b.h, 0) + cores));
+  const w = Math.ceil(Math.sqrt(need * 1.5)), d = Math.ceil(need / w);
+  return rectangle(w, d);
+}

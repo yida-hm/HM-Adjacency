@@ -1,0 +1,232 @@
+# HM Adjacency
+
+A browser tool for early design (RIBA Stages 1–2). It takes a school's spaces, then builds an adjacency matrix,
+a bubble diagram, a stacking diagram, a department block plan and an exploded axon. A button in Revit's
+Accommodation panel then places the block plan as Areas.
+
+Everything runs in the browser. Files you open stay on your computer, and everything the tool makes is a
+download. The design decisions are in [docs/design-decisions.md](docs/design-decisions.md), and the DfE
+research behind the BB103 generator and default adjacencies is in [docs/research](docs/research).
+
+## Status
+
+The stages are built in order, each one fully before the next.
+
+| Stage | State |
+|---|---|
+| **1. Spaces** | **Built.** HM Brief import (with re-import of new revisions), typed-in spaces, the BB103 generator, rooms from Revit (re-import of newer exports), department colours, save/open and browser autosave. The Revit half, the *Rooms to Adjacency* button, is being built in HML-Tools. |
+| **2. Matrix** | **Built.** Half-matrix with departments expanding to spaces, four ratings, space-level links rolled up onto collapsed departments (Avoid kept visible, disagreements outlined), suggestions from the brief's adjacency text, DfE-based draft presets for primary and secondary, practice presets opened from a file, and saving a matrix as a preset. |
+| **3. Bubbles** | **Built.** To-scale force layout of department bubbles that open into their spaces, Essential pulling and Avoid pushing, drag to pin, broken rules flagged red or amber and listed, zoom and pan, SVG and PNG downloads. The layout is saved in the project file. |
+| **4. Stacking** | **Built.** Design options A, B, C…; levels with floor-to-floor heights; departments dragged between floors, space lines moved or split; double-height spaces leaving a void; net-to-gross factor with presets; Essential pairs between floors listed. |
+| **5. Block plan** | **Built.** One block per department per level, sized from the stacking; footprint typed or drawn; drag, stretch (keeping area), snap; stair and lift cores; fit, overlaps and adjacency rules; SVG and PNG. |
+| **6. Axon** | **Built.** Exploded isometric or planometric from four corners, labels on leaders, level tags, assembled model, legend; a 3D bubble view; SVG and PNG. |
+| **7. Revit** | **Built in HML-Tools, waiting for a test in Revit.** *Rooms to Adjacency* on branch `rooms-to-adjacency`; *Blocks from Adjacency* on `blocks-from-adjacency`, cut from it (both checked out, not merged). The blocks button reads [docs/formats/blocks-for-revit.md](docs/formats/blocks-for-revit.md) and needs a "Department" area scheme in the model. |
+
+## Running it on this PC
+
+Node.js is a portable copy in `%LOCALAPPDATA%\Programs\nodejs`, on the user PATH. Open a new terminal after
+it was installed so the PATH change applies.
+
+```powershell
+npm install
+npm run dev        # http://localhost:5178
+npm test           # unit tests (Vitest)
+npm run build      # production build into dist/
+```
+
+**`node_modules` lives outside OneDrive.** In this folder `node_modules` is a junction to
+`%LOCALAPPDATA%\HM-Adjacency\node_modules`, so OneDrive doesn't sync thousands of package files. On another PC,
+create the junction before `npm install`:
+
+```powershell
+New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\HM-Adjacency\node_modules"
+New-Item -ItemType Junction -Path node_modules -Target "$env:LOCALAPPDATA\HM-Adjacency\node_modules"
+```
+
+To remove the junction, use `cmd /c rmdir node_modules`. That removes only the link.
+
+## How the code is laid out
+
+```
+src/model/       the project model: spaces, departments, totals (no browser code; unit-tested)
+  types.ts       Space, Department, Project
+  project.ts     department colours, totals, IDs, which spaces can be edited
+  sourceMerge.ts re-importing a source: match by ID, report what changed, flag what's gone
+  briefMerge.ts  bringing in a (new revision of an) HM Brief, matched by Brief ID
+  revitMerge.ts  bringing in a (newer) Revit rooms export, matched by Revit UniqueId
+  adjacency.ts   the matrix: ratings, roll-up onto departments, the rating between two spaces
+  bubbles.ts     the bubble diagram: bubbles and links from the matrix, the force layout, rule checks
+  options.ts     design options and levels; keeps options consistent with the spaces after every change
+  stacking.ts    which level each room is on, net and gross per level, Essential pairs between floors
+  blockplan.ts   department blocks, footprints, cores, snapping, stretching, fit and rules
+  axon.ts        the exploded axon and 3D bubble view: projection, faces in drawing order
+  suggestions.ts suggested links from the brief's adjacency wording
+  preset.ts      presets: matching departments, applying, saving a matrix as a preset
+  bb103.ts       BB103 area formulas (category zones, net, gross, kitchen, dining, forms of entry)
+  generator.ts   the BB103 generator: DfE model room list + BB103 targets -> spaces
+src/data/
+  dfeModels.json DfE 2026 model room schedules (OGL v3), made by tools/extract_dfe_models.py
+  presets/       DfE-based draft adjacency presets, made by tools/make_dfe_presets.py
+src/io/          files in and out
+  hmBrief.ts     reads an HM Brief .xlsx (template v1.1, Schedule + Info sheets) with SheetJS
+  revitRooms.ts  reads a Revit rooms export (docs/formats/revit-rooms.md)
+  projectFile.ts the project file (save/open; also what the Revit button will read)
+  browserFiles.ts downloads and the file picker
+src/state/       the open project, autosaved to the browser on every change
+src/ui/          the screens
+docs/            design decisions, research notes, file formats (docs/formats)
+test-data/       made-up sample files for tests
+tools/           scripts that build the bundled data
+```
+
+## The BB103 generator
+
+For primary (optionally with nursery) and secondary (optionally with sixth form) schools in England.
+
+- **Inputs:** forms of entry or pupil places, single storey, catering type, lunch sittings.
+- **Areas:** BB103 category ranges from the formulas in `bb103.ts`. Tested against DfE's own worked values
+  (research note section 2.6).
+- **Rooms:** the room list of DfE's 2026 model for the nearest size of school. Teaching rooms are scaled when
+  the school isn't a model size. The kitchen is sized by catering type, and the secondary dining room by lunch
+  sittings.
+- **Unallocated lines:** optional, one per category, to bring each up to the middle of its BB103 range.
+- **Non-net rooms:** toilets, changing, kitchens and reception are kept, tagged Non-net, so they appear in the
+  diagrams. Circulation, plant, partitions, stairs and lifts are left out; the grossing factor covers them.
+- **Grossing:** the suggested factor (1.45, or 1.40 for single-storey cook-chill primaries) is saved with the
+  project for the stacking stage.
+
+To refresh the DfE data from a newer workbook (gov.uk, "Design standards: employer's requirements", Schedule of
+spaces):
+
+```powershell
+python -I tools/extract_dfe_models.py <Schedule_of_Spaces.xlsx> src/data/dfeModels.json
+```
+
+## The matrix
+
+- **Ratings** (Q5): Essential, Desirable, Avoid; no entry means no requirement. Click a cell to cycle; shift-click
+  or right-click goes back.
+- **Pairs** (Q17): department ↔ department, space ↔ space, space ↔ department. Click a department to show its spaces.
+  When a department is collapsed, its spaces' links show on its row as outlined letters (strongest positive), with a
+  red corner if one of them is Avoid. A space-level rating that disagrees with its departments' rating is outlined
+  in orange.
+- **The rating between two spaces** (for the stacking stage's checks): their own pair, then space ↔ department, then
+  their departments.
+- **Suggestions from the brief**: a clause in a space's Adjacencies text that names another space or department
+  (plurals and acronyms such as "HE" allowed) becomes a suggested space-level link, rated from its wording
+  (research note 4.2). Accept or dismiss each; dismissals are remembered. Only text that names something becomes a
+  suggestion: on a worked secondary-school brief, 3 of 48 texts do (most say "within the X department").
+- **Presets**: see [docs/formats/preset.md](docs/formats/preset.md). The DfE drafts are our translation of DfE wording
+  (DfE publishes no matrix); cells with basis I are inference and need an architect's review.
+- Ratings that refer to a department or space no longer in the project are counted on the matrix screen and can
+  be removed there.
+
+## The bubble diagram
+
+- **To scale** (Q6): a bubble's area is its net area, and positions are in metres; the scale bar shows the scale.
+  A space line with a quantity ("Classroom ×8") is one bubble of the line's total area.
+- **Two levels** (Q4): one bubble per department. Double-click a department to open it into its spaces, drawn as a
+  cluster inside a tinted outline; double-click a space or the outline to close it. *Show all spaces* and
+  *Departments only* open or close them all.
+- **Links**: each matrix entry is drawn between whatever is on show at its two ends, so a space-level link joins
+  the department bubbles while they're closed and the spaces once they're open. Where several entries land on one
+  pair, a positive rating beats Avoid, as in the matrix. Essential is a solid navy line, Desirable dashed blue;
+  Avoid lines are drawn only when broken, unless *Show every Avoid pair* is ticked.
+- **Layout** (Q13): d3-force. Essential pulls the closest pair of bubbles to 1 m apart, Desirable more gently to
+  3 m, Avoid pushes out to 12 m, and bubbles don't overlap. An opened department moves as one. Dragging a bubble
+  pins it; *Unpin all* lets them go, *Shake* runs the layout again from where things are, and *Start again* lays
+  it out from scratch. The first layout of a project is the same every time.
+- **Rules** (Q13), measured edge to edge between the closest pair of bubbles: an Essential pair more than **3 m**
+  apart is red, an Avoid pair less than **6 m** apart is amber. Broken rules are listed in the side panel; there's
+  no score and no optimiser. A force layout can't always meet every rule (a department that must avoid seven
+  others, say); the list shows what's left to sort by hand.
+- **Saved** in the project file (`bubbles`), with a fingerprint of the bubbles and links: when the matrix or the
+  spaces change, the layout settles again from where it was when you next open the tab.
+- **Downloads**: SVG and PNG (twice screen resolution) of the current view, with the project name as a title.
+
+## Options and stacking
+
+- **Options** (Q35): A, B, C… each have their own levels, stacking, block plan and axon; spaces, matrix and bubbles
+  are shared. *New* starts from the brief, *Duplicate* branches from the option on screen.
+- **Levels** (Q28): from the Revit model's levels when rooms came from Revit, otherwise enough for the brief's
+  preferred levels (at least two; one for a single-storey BB103 school). Floor-to-floor 4.5 m ground, 4.2 m above
+  by default. Removing a level moves its rooms down.
+- **Stacking** (Q33): rooms start on their preferred level (existing Revit rooms on their own level), otherwise the
+  bottom one. Drag a department to another floor to move all its rooms there; click it to move or split single
+  space lines ("12 of 24 here").
+- **Double-height spaces** (Q28): a space line can rise through several storeys, leaving a void above. The void is
+  part of the department's block upstairs but not floor area.
+- **Net to gross** (Q34, Q42): one factor per project, 1.45 by default or the BB103 generator's suggestion, with
+  presets (BB103 minimum primary 1.42 / secondary 1.40, 2026 DfE models 1.50). Non-net rooms from the generator
+  (toilets, kitchens) are inside the allowance: the factor is spread over all rooms so the gross is still net ×
+  factor.
+- **Essential across floors** (Q10): Essential pairs with no floor in common are listed; each needs a stair or lift
+  beside it.
+
+## The block plan
+
+- **Blocks** (Q26): one per department per level, its area that department's rooms (and voids) on that level
+  grossed up. They follow the stacking: when the area changes a block keeps its proportions and centre.
+- **Tray**: blocks not yet placed wait east of the footprint and are drawn faint; drag them in. *Back to the tray*
+  takes one out again.
+- **Moving and stretching** (Q27): drag to move; the four edge handles stretch a block keeping its area. Edges snap
+  to other blocks, cores and footprint corners within 8 pixels, otherwise to the grid (0.5 m by default). No
+  auto-arrange.
+- **Footprint** (Q27): a rectangle typed in, or an outline drawn corner by corner, per level or copied to every
+  level. A first footprint is sized for the largest level. Site outline import is for later.
+- **Cores** (Q34): stairs (6.6 × 3.0 m) and lifts (2.5 × 2.5 m), the same on every level, counted in gross. The
+  level's fit is footprint against blocks + cores.
+- **Checks**: blocks outside the footprint or overlapping; adjacency lines and the bubble rules between placed
+  blocks (Essential over 3 m apart red, Avoid under 6 m amber); for each Essential pair between floors, whether a
+  core is within 10 m of both. The level below shows as dashed outlines.
+
+## The axon
+
+- **Exploded axon** (Q30) of the option's block plan: grey slabs from the footprints, department blocks with darker
+  side faces, white cores, dashed alignment lines between levels, labels on leaders, level tags (height, gross),
+  the assembled model beside it and a legend. Only placed blocks are drawn.
+- **View**: isometric or planometric (plan undistorted), from any of the four corners; the gap between levels is
+  about 60% of a level's drawn depth unless set, so a big footprint doesn't hide the floor below.
+- **3D bubbles** (Q29): a disc per department per level it's on, sized to its area there, at its place in the
+  bubble diagram.
+- **Downloads** (Q31): SVG and PNG of the view; no 3D model export.
+
+## The project file
+
+`<Project name> - HM Adjacency.json`, `format: "hm-adjacency"`, version 1:
+
+```
+info         { name, jobNumber?, client? }
+brief?       { fileName, revision?, importedAt }     the HM Brief it was built from
+departments  [ { key, colour } ]                      key = "Facility › Department" when the brief has facilities
+spaces       [ { id, source, name, facility, department, lineType, quantity, areaEach, status, included,
+                 clientRef?, partOf?, maxArea?, areaNote?, preferredLevel?, existingRoom?,
+                 clientAdjacencies?, missingFromBrief? } ]
+adjacencies? [ { a, b, rating: "E"|"D"|"A", source: "user"|"preset"|"brief", note? } ]
+                                                      a, b = "d:<department key>" or "s:<space id>", a < b
+bubbles?     { positions: { "<d:… or s:…>": { x, y, pinned? } }, expanded: [department key], sig? }
+                                                      bubble centres in metres; sig = fingerprint of bubbles and links
+grossing?    { factor, preset? }
+options?     [ { id, name, levels: [ { id, name, height } ],          levels bottom to top, heights in metres
+                 stacking: { <space id>: { <level id>: rooms } }, spans?: { <space id>: storeys },
+                 footprints?: { <level id>: [ { x, y } ] }, blocks?: [ { dept, level, x, y, w, h, placed? } ],
+                 cores?: [ { id, kind: "stair"|"lift", name, x, y, w, h } ], grid? } ]
+                                                      plan metres, x east, y north; (x, y) = south-west corner
+activeOption?, axon?: { corner, explode?, labels, projection: "iso"|"planometric", show: "blocks"|"bubbles" }
+dismissedSuggestions?, presetsApplied?, bb103?, revit?
+```
+
+- `source` is one of `brief`, `manual`, `bb103` or `revit`. The tool never edits the name or area of a brief
+  space: change the brief and bring in the new revision.
+- `id` is the Brief ID for brief spaces, `M-001`… for spaces typed in, and the Revit UniqueId for Revit rooms.
+- What the Revit button reads is set out in [docs/formats/blocks-for-revit.md](docs/formats/blocks-for-revit.md),
+  with a made-up example in `test-data/sample-project-blocks.json`.
+- Room and Group lines count towards totals by default. Component, Allowance and External lines are brought in
+  but left out, as in the Accommodation panel's *Rooms from SoA*.
+
+## Hosting
+
+The plan is GitHub Pages from a public `HM-Adjacency` repo, published by a GitHub Action, like the Site Visit
+app. Neither is set up yet. A public repo means the app's code and anything bundled with it can be seen by
+anyone, so the practice's adjacency preset stays out of the bundle (it's opened as a file). Check with IT
+before office-wide use.

@@ -1,0 +1,26 @@
+{
+  "format": "hm-adjacency-rooms",
+  "version": 1,
+  "exportedAt": "2026-11-27T17:05:00Z",
+  "exportedBy": "tester",
+  "model": {
+    "id": "a1b2c3d4-0000-0000-0000-000000000001-0000a001",
+    "title": "Sample Primary - Existing",
+    "projectNumber": "0000",
+    "projectName": "Sample Primary School (made-up test data)"
+  },
+  "phase": "Existing",
+  "levels": [
+    { "id": "lvl-0000-ground", "name": "Ground Floor", "elevation": 0 },
+    { "id": "lvl-0000-first", "name": "First Floor", "elevation": 3600 }
+  ],
+  "rooms": [
+    { "id": "room-0001", "number": "G.01", "name": "Classroom", "department": "Infants", "area": 55.24, "levelId": "lvl-0000-ground", "level": "Ground Floor" },
+    { "id": "room-0002", "number": "G.02", "name": "Classroom", "department": "Infants", "area": 54.8, "levelId": "lvl-0000-ground", "level": "Ground Floor" },
+    { "id": "room-0003", "number": "G.03", "name": "Hall", "department": "Hall", "area": 142.5, "levelId": "lvl-0000-ground", "level": "Ground Floor", "briefId": "BR-0031" },
+    { "id": "room-0004", "number": "G.04", "name": "Kitchen", "department": "Kitchen", "area": 48.0, "levelId": "lvl-0000-ground", "level": "Ground Floor" },
+    { "id": "room-0005", "number": "G.05", "name": "Office", "department": "", "area": 12.1, "levelId": "lvl-0000-ground", "level": "Ground Floor" },
+    { "id": "room-0006", "number": "1.01", "name": "Classroom", "department": "Juniors", "area": 56.0, "levelId": "lvl-0000-first", "level": "First Floor" },
+    { "id": "room-0007", "number": "1.02", "name": "Library", "department": "Juniors", "area": 38.6, "levelId": "lvl-0000-first", "level": "First Floor" }
+  ]
+}

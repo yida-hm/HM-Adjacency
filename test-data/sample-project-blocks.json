@@ -1,0 +1,55 @@
+{
+  "format": "hm-adjacency",
+  "version": 1,
+  "info": { "name": "Sample School (made-up)", "jobNumber": "HM00000" },
+  "grossing": { "factor": 1.5 },
+  "departments": [
+    { "key": "Main school › Teaching", "colour": "#4E95CF" },
+    { "key": "Main school › Hall and dining", "colour": "#E4572E" },
+    { "key": "Main school › Admin", "colour": "#6BAA4B" },
+    { "key": "Nursery › Early years", "colour": "#F2B134" }
+  ],
+  "spaces": [
+    { "id": "M-001", "source": "manual", "name": "Classroom", "facility": "Main school", "department": "Teaching", "lineType": "Room", "quantity": 10, "areaEach": 40, "status": "new", "included": true },
+    { "id": "M-002", "source": "manual", "name": "Hall", "facility": "Main school", "department": "Hall and dining", "lineType": "Room", "quantity": 1, "areaEach": 200, "status": "new", "included": true },
+    { "id": "M-003", "source": "manual", "name": "Office", "facility": "Main school", "department": "Admin", "lineType": "Room", "quantity": 4, "areaEach": 20, "status": "new", "included": true },
+    { "id": "M-004", "source": "manual", "name": "Nursery room", "facility": "Nursery", "department": "Early years", "lineType": "Room", "quantity": 2, "areaEach": 60, "status": "new", "included": true }
+  ],
+  "adjacencies": [
+    { "a": "d:Main school › Hall and dining", "b": "d:Main school › Teaching", "rating": "D", "source": "user" }
+  ],
+  "activeOption": "A",
+  "options": [
+    {
+      "id": "A",
+      "name": "Option A",
+      "levels": [
+        { "id": "L1", "name": "Ground floor", "height": 4.5 },
+        { "id": "L2", "name": "First floor", "height": 4.2 }
+      ],
+      "stacking": {
+        "M-001": { "L1": 5, "L2": 5 },
+        "M-002": { "L1": 1 },
+        "M-003": { "L1": 4 },
+        "M-004": { "L1": 2 }
+      },
+      "footprints": {
+        "L1": [ { "x": 0, "y": 0 }, { "x": 40, "y": 0 }, { "x": 40, "y": 25 }, { "x": 0, "y": 25 } ],
+        "L2": [ { "x": 0, "y": 0 }, { "x": 40, "y": 0 }, { "x": 40, "y": 25 }, { "x": 0, "y": 25 } ]
+      },
+      "blocks": [
+        { "dept": "Main school › Teaching", "level": "L1", "x": 0, "y": 0, "w": 20, "h": 15, "placed": true },
+        { "dept": "Main school › Hall and dining", "level": "L1", "x": 20, "y": 0, "w": 20, "h": 15, "placed": true },
+        { "dept": "Main school › Admin", "level": "L1", "x": 0, "y": 15, "w": 12, "h": 10, "placed": true },
+        { "dept": "Nursery › Early years", "level": "L1", "x": 48, "y": 15, "w": 18, "h": 10 },
+        { "dept": "Main school › Teaching", "level": "L2", "x": 0, "y": 0, "w": 20, "h": 15, "placed": true }
+      ],
+      "cores": [
+        { "id": "C1", "kind": "stair", "name": "Stair 1", "x": 12, "y": 22, "w": 6.6, "h": 3 },
+        { "id": "C2", "kind": "lift", "name": "Lift 1", "x": 18.6, "y": 22, "w": 2.5, "h": 2.5 }
+      ]
+    }
+  ],
+  "createdAt": "2026-11-27T00:00:00.000Z",
+  "updatedAt": "2026-11-27T00:00:00.000Z"
+}

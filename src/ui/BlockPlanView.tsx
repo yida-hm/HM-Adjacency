@@ -1,0 +1,560 @@
+import { useEffect, useMemo, useRef, useState, type Dispatch, type PointerEvent as RPointerEvent } from 'react';
+import { endLabel, RATING_LABEL } from '../model/adjacency';
+import {
+  addCore, blockLinks, bounds, CORE_REACH, coresForFloorLinks, DEFAULT_GRID, levelFit, polygonArea, rectangle, snapEdges, snapRect,
+  snapValue, stretchBlock, suggestedFootprint, unplace, type Rect,
+} from '../model/blockplan';
+import { activeOption, withOption } from '../model/options';
+import { splitDeptKey } from '../model/project';
+import { summarise } from '../model/stacking';
+import type { Block, Core, DesignOption, Point, Project, Rating } from '../model/types';
+import type { Action } from '../state/store';
+import { OptionBar, useActiveOption } from './OptionBar';
+import { downloadPng, downloadSvg, FONT, niceMetres, safeName, wrap } from './svgExport';
+
+/**
+ * The department block plan (stage 5, Q26, Q27, Q34): one block per department per level, dragged into the
+ * footprint, stretched (keeping its area), snapped to the grid and to each other, with adjacency lines. Stair and
+ * lift cores are on every level. No auto-arrange.
+ */
+
+const C = { navy: '#1D3C5E', red: '#C62828', amber: '#E08E0B', desirable: '#4E95CF', avoid: '#8A96A3', ink: '#10263d', sub: '#3c4650' };
+const m2 = (n: number) => `${Math.round(n).toLocaleString('en-GB')} m²`;
+const len = (n: number) => `${(Math.round(n * 10) / 10).toLocaleString('en-GB')} m`;
+
+type View = { k: number; x: number; y: number };
+type Edge = 'n' | 's' | 'e' | 'w';
+type Sel = { block: string } | { core: string } | null;
+type Drag =
+  | { mode: 'pan'; sx: number; sy: number; v: View; moved: boolean }
+  | { mode: 'block'; dept: string; sx: number; sy: number; start: Block; moved: boolean }
+  | { mode: 'core'; id: string; sx: number; sy: number; start: Core; moved: boolean }
+  | { mode: 'edge'; dept: string; edge: Edge; sx: number; sy: number; start: Block; moved: boolean }
+  | { mode: 'draw'; sx: number; sy: number; moved: boolean };
+
+export function BlockPlanView({ project, dispatch, onError }: { project: Project; dispatch: Dispatch<Action>; onError: (e: unknown) => void }) {
+  const option = useActiveOption(project, dispatch);
+  const [levelId, setLevelId] = useState<string | null>(null);
+  const [sel, setSel] = useState<Sel>(null);
+  const [draft, setDraft] = useState<{ block?: Block; core?: Core } | null>(null);
+  const [drawing, setDrawing] = useState<Point[] | null>(null);
+  const [cursor, setCursor] = useState<Point | null>(null);
+  const [view, setView] = useState<View | null>(null);
+  const [showLines, setShowLines] = useState(true);
+  const [size, setSize] = useState({ w: 0, h: 0 });
+  const boxRef = useRef<HTMLDivElement>(null);
+  const svgRef = useRef<SVGSVGElement>(null);
+  const drag = useRef<Drag | null>(null);
+
+  const level = option?.levels.find((l) => l.id === levelId) ?? option?.levels[0];
+  const colour = useMemo(() => new Map(project.departments.map((d) => [d.key, d.colour])), [project.departments]);
+  const summary = useMemo(() => (option ? summarise(project, option) : undefined), [project, option]);
+
+  const edit = (fn: (o: DesignOption) => DesignOption) =>
+    dispatch({ type: 'update', recipe: (p) => { const o = activeOption(p); return o ? withOption(p, fn(o)) : p; } });
+
+  // A first footprint, sized for the largest level, so there's somewhere to put the blocks.
+  useEffect(() => {
+    if (option && !option.footprints && option.blocks?.length) {
+      edit((o) => (o.footprints ? o : { ...o, footprints: Object.fromEntries(o.levels.map((l) => [l.id, suggestedFootprint(o)])) }));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [option?.id, !!option?.footprints, !!option?.blocks?.length]);
+
+  useEffect(() => {
+    const el = boxRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(([e]) => setSize({ w: Math.floor(e.contentRect.width), h: Math.floor(e.contentRect.height) }));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [!!option]);
+
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { setDrawing(null); setSel(null); }
+      if (e.key === 'Enter' && drawing && drawing.length >= 3 && level) { finishOutline(drawing); }
+    };
+    window.addEventListener('keydown', key);
+    return () => window.removeEventListener('keydown', key);
+  });
+
+  const vRef = useRef<View>({ k: 1, x: 0, y: 0 });
+  const blocks = (option?.blocks ?? []).filter((b) => b.level === level?.id).map((b) => (draft?.block && draft.block.dept === b.dept ? draft.block : b));
+  const cores = (option?.cores ?? []).map((c) => (draft?.core && draft.core.id === c.id ? draft.core : c));
+  const footprint = level ? option?.footprints?.[level.id] : undefined;
+  const v = view ?? fitView([...(footprint ?? []), ...blocks.flatMap(corners), ...cores.flatMap(corners)], size);
+  vRef.current = v;
+
+  useEffect(() => {
+    const el = svgRef.current;
+    if (!el) return;
+    const wheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const rect = el.getBoundingClientRect();
+      const px = e.clientX - rect.left, py = e.clientY - rect.top;
+      const cur = vRef.current;
+      const k = Math.min(200, Math.max(0.2, cur.k * Math.exp(-e.deltaY * 0.0015)));
+      const next = { k, x: px - ((px - cur.x) * k) / cur.k, y: py - ((py - cur.y) * k) / cur.k };
+      vRef.current = next;
+      setView(next);
+    };
+    el.addEventListener('wheel', wheel, { passive: false });
+    return () => el.removeEventListener('wheel', wheel);
+  }, [!!option]);
+
+  if (!option || !level || !summary) return <div className="main"><p className="tip">Setting up Option A…</p></div>;
+
+  const grid = option.grid ?? DEFAULT_GRID;
+  const X = (x: number) => x * v.k + v.x;
+  const Y = (y: number) => v.y - y * v.k;
+  const toModel = (e: { clientX: number; clientY: number }): Point => {
+    const rect = svgRef.current!.getBoundingClientRect();
+    return { x: (e.clientX - rect.left - v.x) / v.k, y: (v.y - (e.clientY - rect.top)) / v.k };
+  };
+  const tol = 8 / v.k;
+  const fit = levelFit({ ...option, blocks: blocks.concat((option.blocks ?? []).filter((b) => b.level !== level.id)), cores }, level.id);
+  const links = showLines ? blockLinks(project, { ...option, blocks }, level.id) : [];
+  const floorLinks = coresForFloorLinks(project, option);
+  const below = option.levels[option.levels.indexOf(level) - 1];
+  const ghosts = below ? (option.blocks ?? []).filter((b) => b.level === below.id && b.placed) : [];
+  const flagged = new Set([...fit.outside, ...fit.overlaps.flat()]);
+
+  // ---- pointer ----
+  const capture = (e: RPointerEvent) => { e.stopPropagation(); svgRef.current!.setPointerCapture(e.pointerId); };
+  function downBackground(e: RPointerEvent) {
+    if (e.button !== 0) return;
+    capture(e);
+    drag.current = drawing ? { mode: 'draw', sx: e.clientX, sy: e.clientY, moved: false } : { mode: 'pan', sx: e.clientX, sy: e.clientY, v, moved: false };
+  }
+  function downBlock(e: RPointerEvent, b: Block) {
+    if (e.button !== 0 || drawing) return;
+    capture(e);
+    drag.current = { mode: 'block', dept: b.dept, sx: e.clientX, sy: e.clientY, start: b, moved: false };
+  }
+  function downCore(e: RPointerEvent, c: Core) {
+    if (e.button !== 0 || drawing) return;
+    capture(e);
+    drag.current = { mode: 'core', id: c.id, sx: e.clientX, sy: e.clientY, start: c, moved: false };
+  }
+  function downEdge(e: RPointerEvent, b: Block, edge: Edge) {
+    if (e.button !== 0) return;
+    capture(e);
+    drag.current = { mode: 'edge', dept: b.dept, edge, sx: e.clientX, sy: e.clientY, start: b, moved: false };
+  }
+  function move(e: RPointerEvent) {
+    if (drawing) setCursor(snapPoint(toModel(e)));
+    const d = drag.current;
+    if (!d) return;
+    const dx = (e.clientX - d.sx) / v.k, dy = -(e.clientY - d.sy) / v.k;
+    if (!d.moved) {
+      if (Math.hypot(e.clientX - d.sx, e.clientY - d.sy) < 4) return;
+      d.moved = true;
+      if (d.mode !== 'pan' && d.mode !== 'draw') setView(v);
+    }
+    if (d.mode === 'pan') setView({ ...d.v, x: d.v.x + e.clientX - d.sx, y: d.v.y + e.clientY - d.sy });
+    else if (d.mode === 'block') {
+      const { xs, ys } = snapEdges(option!, level!.id, option!.blocks?.find((b) => b.dept === d.dept && b.level === level!.id));
+      setDraft({ block: snapRect({ ...d.start, x: d.start.x + dx, y: d.start.y + dy }, xs, ys, grid, tol) });
+    } else if (d.mode === 'core') {
+      const { xs, ys } = snapEdges(option!, level!.id, option!.cores?.find((c) => c.id === d.id));
+      setDraft({ core: snapRect({ ...d.start, x: d.start.x + dx, y: d.start.y + dy }, xs, ys, grid, tol) });
+    } else if (d.mode === 'edge') {
+      const p = toModel(e);
+      const { xs, ys } = snapEdges(option!, level!.id, option!.blocks?.find((b) => b.dept === d.dept && b.level === level!.id));
+      const to = d.edge === 'e' || d.edge === 'w' ? snapValue(p.x, xs, grid, tol) : snapValue(p.y, ys, grid, tol);
+      setDraft({ block: stretchBlock(d.start, d.edge, to) });
+    }
+  }
+  function up(e: RPointerEvent) {
+    const d = drag.current;
+    drag.current = null;
+    if (!d) return;
+    if (d.mode === 'draw') {
+      if (!d.moved && drawing) addOutlinePoint(snapPoint(toModel(e)));
+      return;
+    }
+    if (d.mode === 'pan') { if (!d.moved) setSel(null); return; }
+    if (!d.moved) {
+      setDraft(null);
+      setSel(d.mode === 'core' ? { core: d.id } : { block: d.dept });
+      return;
+    }
+    const dr = draft;
+    setDraft(null);
+    if ((d.mode === 'block' || d.mode === 'edge') && dr?.block) {
+      const nb = { ...dr.block, placed: true };
+      edit((o) => ({ ...o, blocks: (o.blocks ?? []).map((b) => (b.dept === nb.dept && b.level === nb.level ? nb : b)) }));
+      setSel({ block: d.dept });
+    } else if (d.mode === 'core' && dr?.core) {
+      const nc = dr.core;
+      edit((o) => ({ ...o, cores: (o.cores ?? []).map((c) => (c.id === nc.id ? nc : c)) }));
+      setSel({ core: d.id });
+    }
+  }
+
+  // ---- footprint outline drawing ----
+  function snapPoint(p: Point): Point {
+    const pts = drawing ?? [];
+    const xs = pts.map((q) => q.x), ys = pts.map((q) => q.y);
+    return { x: snapValue(p.x, xs, grid, tol), y: snapValue(p.y, ys, grid, tol) };
+  }
+  function addOutlinePoint(p: Point) {
+    if (!drawing) return;
+    if (drawing.length >= 3 && Math.hypot(p.x - drawing[0].x, p.y - drawing[0].y) * v.k < 10) { finishOutline(drawing); return; }
+    setDrawing([...drawing, p]);
+  }
+  function finishOutline(pts: Point[]) {
+    if (pts.length < 3 || polygonArea(pts) < 1) { setDrawing(null); return; }
+    const id = level!.id;
+    edit((o) => ({ ...o, footprints: { ...(o.footprints ?? {}), [id]: pts } }));
+    setDrawing(null);
+    setCursor(null);
+  }
+
+  // ---- downloads ----
+  const title = `${project.info.name} · ${option.name} · ${level.name} block plan`;
+  const fileBase = `${safeName(project.info.name)} - ${option.name} - ${level.name} block plan`;
+  const exportAs = async (kind: 'svg' | 'png') => {
+    try {
+      if (kind === 'svg') downloadSvg(svgRef.current!, size.w, size.h, title, fileBase);
+      else await downloadPng(svgRef.current!, size.w, size.h, title, fileBase);
+    } catch (err) { onError(err); }
+  };
+
+  const selBlock = sel && 'block' in sel ? blocks.find((b) => b.dept === sel.block) : undefined;
+  const selCore = sel && 'core' in sel ? cores.find((c) => c.id === sel.core) : undefined;
+  const broken = links.filter((l) => l.status === 'too-far' || l.status === 'too-close');
+  const scale = niceMetres(90 / v.k);
+  const deptOnLevel = (dept: string) => summary.levels.find((r) => r.level.id === level.id)?.depts.find((d) => d.dept === dept);
+
+  return (
+    <div className="body">
+      <aside className="side">
+        <div className="card">
+          <h3>{level.name}</h3>
+          <div className="stat"><span>Footprint</span><b>{footprint ? m2(fit.footprint) : 'not set'}</b></div>
+          <div className="stat"><span>Department blocks</span><b>{m2(fit.blocks)}</b></div>
+          <div className="stat"><span>Cores</span><b>{m2(fit.cores)}</b></div>
+          <div className="stat"><span>Gross floor area needed</span><b>{m2(fit.needed)}</b></div>
+          {footprint && (
+            <p className={`small-note${fit.needed > fit.footprint ? ' bad' : ''}`}>
+              {fit.needed > fit.footprint ? `Over the footprint by ${m2(fit.needed - fit.footprint)}.` : `Fits, with ${m2(fit.footprint - fit.needed)} to spare (${Math.round((fit.needed / fit.footprint) * 100)}% used).`}
+            </p>
+          )}
+          {fit.unplaced.length > 0 && <p className="small-note">In the tray: {fit.unplaced.map((d) => splitDeptKey(d)[1]).join(', ')}. Drag them into the footprint.</p>}
+          {fit.outside.length > 0 && <p className="small-note bad">Outside the footprint: {fit.outside.map((d) => splitDeptKey(d)[1]).join(', ')}.</p>}
+          {fit.overlaps.length > 0 && <p className="small-note bad">Overlapping: {fit.overlaps.map(([a, b]) => `${splitDeptKey(a)[1]} / ${splitDeptKey(b)[1]}`).join('; ')}.</p>}
+        </div>
+        <FootprintCard
+          option={option} levelId={level.id} drawing={!!drawing}
+          onRect={(w, d, all) => edit((o) => ({ ...o, footprints: { ...(o.footprints ?? {}), ...Object.fromEntries((all ? o.levels.map((l) => l.id) : [level.id]).map((id) => [id, rectangle(w, d)])) } }))}
+          onDraw={() => { setDrawing([]); setSel(null); }}
+          onCopy={() => edit((o) => ({ ...o, footprints: Object.fromEntries(o.levels.map((l) => [l.id, (footprint ?? []).map((p) => ({ ...p }))])) }))}
+        />
+        <div className="card">
+          <h3>Cores</h3>
+          <div className="acts" style={{ marginTop: 0 }}>
+            <button className="btn small" onClick={() => edit((o) => addCore(o, 'stair'))}>Add a stair</button>
+            <button className="btn small" onClick={() => edit((o) => addCore(o, 'lift'))}>Add a lift</button>
+          </div>
+          {cores.length > 0 && (
+            <ul className="rules" style={{ marginTop: 6 }}>
+              {cores.map((c) => (
+                <li key={c.id} className={selCore?.id === c.id ? 'on' : ''}><button onClick={() => setSel({ core: c.id })}>
+                  <i style={{ background: '#fff', border: `1.5px solid ${C.ink}`, borderRadius: 2 }} /><span>{c.name}<small>{len(c.w)} × {len(c.h)}, on every level</small></span>
+                </button></li>
+              ))}
+            </ul>
+          )}
+          <p className="small-note">Cores are counted in gross on every level (Q34).</p>
+        </div>
+        <div className="card">
+          <h3>Rules not met{broken.length ? ` (${broken.length})` : ''}</h3>
+          {broken.length === 0
+            ? <p className="small-note" style={{ margin: 0 }}>{links.length ? 'Placed blocks meet their Essential and Avoid ratings.' : 'No ratings between the blocks placed so far.'}</p>
+            : (
+              <ul className="rules">
+                {broken.map((l) => (
+                  <li key={`${l.a}|${l.b}`}><button onClick={() => setSel({ block: l.a })}>
+                    <i style={{ background: l.status === 'too-far' ? C.red : C.amber }} />
+                    <span><b>{splitDeptKey(l.a)[1]}</b> ↔ <b>{splitDeptKey(l.b)[1]}</b><small>{RATING_LABEL[l.rating]}, {l.gap < 0.05 ? 'touching' : `${len(l.gap)} apart`}</small></span>
+                  </button></li>
+                ))}
+              </ul>
+            )}
+          {floorLinks.length > 0 && (
+            <>
+              <p className="small-note" style={{ fontWeight: 600 }}>Essential across floors (Q10)</p>
+              <ul className="rules">
+                {floorLinks.map((f) => (
+                  <li key={`${f.entry.a}|${f.entry.b}`}><button disabled>
+                    <i style={{ background: f.core ? C.navy : C.red }} />
+                    <span>{endLabel(project, f.entry.a).replace(/^.* › /, '')} ↔ {endLabel(project, f.entry.b).replace(/^.* › /, '')}
+                      <small>{f.core ? `${f.core.name} serves both` : `No core within ${CORE_REACH} m of both`}</small></span>
+                  </button></li>
+                ))}
+              </ul>
+            </>
+          )}
+        </div>
+        <SelectedCard
+          block={selBlock} core={selCore} level={level.name} colour={colour}
+          voidArea={selBlock ? (deptOnLevel(selBlock.dept)?.void ?? 0) * summary.spread : 0}
+          onBlock={(b) => edit((o) => ({ ...o, blocks: (o.blocks ?? []).map((x) => (x.dept === b.dept && x.level === b.level ? b : x)) }))}
+          onCore={(c) => edit((o) => ({ ...o, cores: (o.cores ?? []).map((x) => (x.id === c.id ? c : x)) }))}
+          onDeleteCore={(id) => { setSel(null); edit((o) => ({ ...o, cores: (o.cores ?? []).filter((x) => x.id !== id) })); }}
+        />
+      </aside>
+      <section className="main canvas">
+        <div className="toolbar">
+          <h2>Block plan</h2>
+          <OptionBar project={project} dispatch={dispatch} />
+          <span className="sep" />
+          <div className="seg small levels" role="tablist" aria-label="Level">
+            {[...option.levels].reverse().map((l) => (
+              <button key={l.id} role="tab" aria-selected={l.id === level.id} className={l.id === level.id ? 'on' : ''} onClick={() => { setLevelId(l.id); setSel(null); setDrawing(null); }}>{l.name}</button>
+            ))}
+          </div>
+          <span className="sep" />
+          <label className="check"><input type="checkbox" checked={showLines} onChange={(e) => setShowLines(e.target.checked)} /> Adjacency lines</label>
+          <label className="check">Grid
+            <select value={grid} onChange={(e) => edit((o) => ({ ...o, grid: Number(e.target.value) }))}>
+              {[0.25, 0.5, 1, 1.2, 1.5, 3].map((g) => <option key={g} value={g}>{g} m</option>)}
+            </select>
+          </label>
+          <button className="btn small" onClick={() => setView(null)} disabled={!view}>Fit</button>
+          <button className="btn small" onClick={() => exportAs('svg')}>SVG</button>
+          <button className="btn small" onClick={() => exportAs('png')}>PNG</button>
+        </div>
+        {drawing && (
+          <p className="tip" style={{ margin: '0 0 10px' }}>
+            Click the corners of the footprint ({drawing.length} so far). Click the first corner, or press Enter, to finish; Esc cancels.
+          </p>
+        )}
+        <div className="stage" ref={boxRef}>
+          <svg ref={svgRef} className="bubbles plan" width={size.w} height={size.h} fontFamily={FONT}
+            onPointerDown={downBackground} onPointerMove={move} onPointerUp={up} onPointerCancel={() => { drag.current = null; setDraft(null); }}
+            style={{ cursor: drawing ? 'crosshair' : undefined }}>
+            <Grid v={v} size={size} grid={grid} />
+            {footprint && <polygon points={footprint.map((p) => `${X(p.x)},${Y(p.y)}`).join(' ')} fill="#f3f5f7" stroke={C.sub} strokeWidth={1.5} />}
+            {ghosts.map((b) => (
+              <rect key={`g-${b.dept}`} x={X(b.x)} y={Y(b.y + b.h)} width={b.w * v.k} height={b.h * v.k} fill="none" stroke="#9aa3ad" strokeDasharray="4 3" strokeWidth={1} pointerEvents="none" />
+            ))}
+            {blocks.some((b) => !b.placed) && <TrayLabel blocks={blocks.filter((b) => !b.placed)} X={X} Y={Y} />}
+            {blocks.map((b) => {
+              const isSel = selBlock?.dept === b.dept;
+              const bad = flagged.has(b.dept);
+              const voidHere = (deptOnLevel(b.dept)?.void ?? 0) > 0;
+              return (
+                <g key={b.dept} onPointerDown={(e) => downBlock(e, b)} style={{ cursor: 'grab' }}>
+                  <rect x={X(b.x)} y={Y(b.y + b.h)} width={b.w * v.k} height={b.h * v.k} fill={colour.get(b.dept) ?? '#999'}
+                    fillOpacity={b.placed ? 0.88 : 0.5} stroke={bad ? C.red : '#fff'} strokeWidth={bad ? 2.5 : 1.5} strokeDasharray={b.placed ? undefined : '5 3'} />
+                  {voidHere && <rect x={X(b.x)} y={Y(b.y + b.h)} width={b.w * v.k} height={b.h * v.k} fill="url(#void-hatch)" pointerEvents="none" />}
+                  <BlockLabel b={b} k={v.k} X={X} Y={Y} voidHere={voidHere} />
+                  {isSel && <rect data-ui x={X(b.x) - 2} y={Y(b.y + b.h) - 2} width={b.w * v.k + 4} height={b.h * v.k + 4} fill="none" stroke={C.navy} strokeWidth={2.5} pointerEvents="none" />}
+                  <title>{`${splitDeptKey(b.dept)[1]}: ${m2(b.w * b.h)}, ${len(b.w)} × ${len(b.h)}${b.placed ? '' : '. Drag it into the footprint.'}`}</title>
+                </g>
+              );
+            })}
+            {cores.map((c) => <CoreShape key={c.id} c={c} X={X} Y={Y} k={v.k} sel={selCore?.id === c.id} onDown={(e) => downCore(e, c)} />)}
+            {links.map((l) => {
+              const a = blocks.find((b) => b.dept === l.a)!, b = blocks.find((x) => x.dept === l.b)!;
+              if (l.rating === 'A' && l.status !== 'too-close') return null;
+              const st = lineStyle(l.rating, l.status);
+              return (
+                <line key={`${l.a}|${l.b}`} x1={X(a.x + a.w / 2)} y1={Y(a.y + a.h / 2)} x2={X(b.x + b.w / 2)} y2={Y(b.y + b.h / 2)}
+                  stroke={st.colour} strokeWidth={st.width} strokeDasharray={st.dash} strokeLinecap="round" opacity={0.85} pointerEvents="none" />
+              );
+            })}
+            {selBlock?.placed && (['n', 's', 'e', 'w'] as Edge[]).map((edge) => {
+              const b = selBlock;
+              const cx = edge === 'e' ? b.x + b.w : edge === 'w' ? b.x : b.x + b.w / 2;
+              const cy = edge === 'n' ? b.y + b.h : edge === 's' ? b.y : b.y + b.h / 2;
+              return (
+                <rect key={edge} data-ui x={X(cx) - 5} y={Y(cy) - 5} width={10} height={10} rx={2} fill="#fff" stroke={C.navy} strokeWidth={1.5}
+                  style={{ cursor: edge === 'e' || edge === 'w' ? 'ew-resize' : 'ns-resize' }} onPointerDown={(e) => downEdge(e, b, edge)}>
+                  <title>Drag to stretch; the area stays the same</title>
+                </rect>
+              );
+            })}
+            {drawing && (
+              <g data-ui pointerEvents="none">
+                <polyline points={[...drawing, ...(cursor ? [cursor] : [])].map((p) => `${X(p.x)},${Y(p.y)}`).join(' ')} fill="none" stroke={C.navy} strokeWidth={2} strokeDasharray="6 4" />
+                {drawing.map((p, i) => <circle key={i} cx={X(p.x)} cy={Y(p.y)} r={i === 0 ? 6 : 3.5} fill={i === 0 ? '#fff' : C.navy} stroke={C.navy} strokeWidth={1.5} />)}
+              </g>
+            )}
+            <defs>
+              <pattern id="void-hatch" width={8} height={8} patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+                <line x1={0} y1={0} x2={0} y2={8} stroke="#fff" strokeWidth={2.5} opacity={0.7} />
+              </pattern>
+            </defs>
+            {size.h > 0 && (
+              <g pointerEvents="none">
+                <g transform={`translate(16 ${size.h - 18})`}>
+                  <line x1={0} y1={0} x2={scale * v.k} y2={0} stroke={C.ink} strokeWidth={2} />
+                  <line x1={0} y1={-4} x2={0} y2={4} stroke={C.ink} strokeWidth={1.5} />
+                  <line x1={scale * v.k} y1={-4} x2={scale * v.k} y2={4} stroke={C.ink} strokeWidth={1.5} />
+                  <text x={scale * v.k + 6} y={4} fontSize={11} fill={C.ink}>{scale} m</text>
+                </g>
+                <g transform={`translate(${size.w - 28} 30)`}>
+                  <path d="M0,-14 L6,6 L0,2 L-6,6 Z" fill={C.ink} />
+                  <text x={0} y={20} fontSize={11} fontWeight={700} textAnchor="middle" fill={C.ink}>N</text>
+                </g>
+              </g>
+            )}
+          </svg>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+const corners = (r: Rect): Point[] => [{ x: r.x, y: r.y }, { x: r.x + r.w, y: r.y + r.h }];
+
+function fitView(pts: Point[], size: { w: number; h: number }): View {
+  if (!pts.length || size.w < 10 || size.h < 10) return { k: 4, x: 40, y: size.h - 40 };
+  const b = bounds(pts);
+  const pad = 40;
+  const k = Math.max(0.2, Math.min(200, (size.w - 2 * pad) / Math.max(1, b.w), (size.h - 2 * pad) / Math.max(1, b.h)));
+  return { k, x: size.w / 2 - (b.x + b.w / 2) * k, y: size.h / 2 + (b.y + b.h / 2) * k };
+}
+
+function Grid({ v, size, grid }: { v: View; size: { w: number; h: number }; grid: number }) {
+  let step = grid;
+  while (step * v.k < 12) step *= 5;
+  if (size.w < 10) return null;
+  const x0 = Math.floor(-v.x / v.k / step) * step, x1 = (size.w - v.x) / v.k;
+  const y0 = Math.floor((v.y - size.h) / v.k / step) * step, y1 = v.y / v.k;
+  const lines = [];
+  for (let x = x0; x <= x1 && lines.length < 400; x += step) lines.push(<line key={`x${x}`} x1={x * v.k + v.x} y1={0} x2={x * v.k + v.x} y2={size.h} />);
+  for (let y = y0; y <= y1 && lines.length < 800; y += step) lines.push(<line key={`y${y}`} x1={0} y1={v.y - y * v.k} x2={size.w} y2={v.y - y * v.k} />);
+  return <g data-ui stroke="#edf0f3" strokeWidth={1} pointerEvents="none">{lines}</g>;
+}
+
+function TrayLabel({ blocks, X, Y }: { blocks: Block[]; X: (x: number) => number; Y: (y: number) => number }) {
+  const b = bounds(blocks.flatMap(corners));
+  return <text data-ui x={X(b.x)} y={Y(b.y + b.h) - 8} fontSize={12} fill="#6b6d6e" pointerEvents="none">Not placed yet: drag into the footprint</text>;
+}
+
+function BlockLabel({ b, k, X, Y, voidHere }: { b: Block; k: number; X: (x: number) => number; Y: (y: number) => number; voidHere: boolean }) {
+  const w = b.w * k, h = b.h * k;
+  if (w < 30 || h < 18) return null;
+  const fs = Math.min(14, Math.max(10, Math.min(w, h) / 6));
+  const lines = wrap(splitDeptKey(b.dept)[1], Math.max(4, Math.floor((w * 0.9) / (fs * 0.56))), h > 70 ? 3 : h > 44 ? 2 : 1);
+  const showArea = h > lines.length * fs * 1.2 + fs;
+  const lh = fs * 1.15;
+  const total = lines.length + (showArea ? 1 : 0);
+  const cx = X(b.x + b.w / 2), cy = Y(b.y + b.h / 2);
+  const y0 = cy - ((total - 1) * lh) / 2 + fs * 0.35;
+  return (
+    <text x={cx} textAnchor="middle" pointerEvents="none" fill={C.ink} stroke="#fff" strokeWidth={3} strokeLinejoin="round" paintOrder="stroke">
+      {lines.map((l, i) => <tspan key={i} x={cx} y={y0 + i * lh} fontSize={fs} fontWeight={600}>{l}</tspan>)}
+      {showArea && <tspan x={cx} y={y0 + lines.length * lh} fontSize={fs * 0.85} fill={C.sub}>{m2(b.w * b.h)}{voidHere ? ' incl. void' : ''}</tspan>}
+    </text>
+  );
+}
+
+function CoreShape({ c, X, Y, k, sel, onDown }: { c: Core; X: (x: number) => number; Y: (y: number) => number; k: number; sel: boolean; onDown: (e: RPointerEvent) => void }) {
+  const x = X(c.x), y = Y(c.y + c.h), w = c.w * k, h = c.h * k;
+  const marks = [];
+  if (c.kind === 'lift') {
+    marks.push(<line key="a" x1={x} y1={y} x2={x + w} y2={y + h} />, <line key="b" x1={x + w} y1={y} x2={x} y2={y + h} />);
+  } else {
+    const along = w >= h;
+    const n = Math.max(3, Math.floor((along ? c.w : c.h) / 0.6));
+    for (let i = 1; i < n; i++) {
+      const t = i / n;
+      marks.push(along ? <line key={i} x1={x + w * t} y1={y} x2={x + w * t} y2={y + h / 2} /> : <line key={i} x1={x} y1={y + h * t} x2={x + w / 2} y2={y + h * t} />);
+    }
+    marks.push(along ? <line key="m" x1={x} y1={y + h / 2} x2={x + w} y2={y + h / 2} /> : <line key="m" x1={x + w / 2} y1={y} x2={x + w / 2} y2={y + h} />);
+  }
+  return (
+    <g onPointerDown={onDown} style={{ cursor: 'grab' }}>
+      <rect x={x} y={y} width={w} height={h} fill="#fff" stroke={C.ink} strokeWidth={sel ? 2.5 : 1.5} />
+      <g stroke={C.ink} strokeWidth={0.8} pointerEvents="none">{marks}</g>
+      {w > 34 && <text x={x + w / 2} y={y + h + 12} fontSize={10} textAnchor="middle" fill={C.ink} pointerEvents="none">{c.name}</text>}
+      <title>{`${c.name}: ${len(c.w)} × ${len(c.h)}, on every level`}</title>
+    </g>
+  );
+}
+
+function FootprintCard({ option, levelId, drawing, onRect, onDraw, onCopy }: {
+  option: DesignOption; levelId: string; drawing: boolean;
+  onRect: (w: number, d: number, all: boolean) => void; onDraw: () => void; onCopy: () => void;
+}) {
+  const fp = option.footprints?.[levelId];
+  const b = fp ? bounds(fp) : undefined;
+  const [w, setW] = useState(b ? String(Math.round(b.w * 10) / 10) : '');
+  const [d, setD] = useState(b ? String(Math.round(b.h * 10) / 10) : '');
+  useEffect(() => { if (b) { setW(String(Math.round(b.w * 10) / 10)); setD(String(Math.round(b.h * 10) / 10)); } }, [levelId, b?.w, b?.h]);
+  const wn = Number(w), dn = Number(d);
+  const ok = wn > 0 && dn > 0;
+  return (
+    <div className="card">
+      <h3>Footprint</h3>
+      <div className="grossing">
+        <input type="number" min={1} step={0.5} value={w} onChange={(e) => setW(e.target.value)} aria-label="Width east–west, m" placeholder="W" />
+        <span style={{ alignSelf: 'center' }}>×</span>
+        <input type="number" min={1} step={0.5} value={d} onChange={(e) => setD(e.target.value)} aria-label="Depth north–south, m" placeholder="D" />
+        <span style={{ alignSelf: 'center', color: 'var(--mute)' }}>m</span>
+      </div>
+      <div className="acts">
+        <button className="btn small" disabled={!ok} onClick={() => onRect(wn, dn, false)}>Set for this level</button>
+        <button className="btn small" disabled={!ok} onClick={() => onRect(wn, dn, true)}>All levels</button>
+      </div>
+      <div className="acts">
+        <button className="btn small" onClick={onDraw} disabled={drawing}>Draw an outline</button>
+        <button className="btn small quiet" onClick={onCopy} disabled={!fp || option.levels.length < 2}>Copy to every level</button>
+      </div>
+      <p className="small-note">A rectangle typed in, or an outline drawn corner by corner. Importing a site outline comes later (Q27).</p>
+    </div>
+  );
+}
+
+function SelectedCard({ block, core, level, colour, voidArea, onBlock, onCore, onDeleteCore }: {
+  block?: Block; core?: Core; level: string; colour: Map<string, string>; voidArea: number;
+  onBlock: (b: Block) => void; onCore: (c: Core) => void; onDeleteCore: (id: string) => void;
+}) {
+  if (block) {
+    const area = block.w * block.h;
+    return (
+      <div className="card">
+        <h3>Selected</h3>
+        <div className="pick-title"><span className="chip" style={{ background: colour.get(block.dept) }} /><b>{splitDeptKey(block.dept)[1]}</b></div>
+        <div className="stat"><span>On {level}</span><b>{m2(area)}</b></div>
+        {voidArea > 0 && <div className="stat"><span>of which void</span><b>{m2(voidArea)}</b></div>}
+        <div className="stat"><span>Size</span><b>{len(block.w)} × {len(block.h)}</b></div>
+        <div className="acts">
+          <button className="btn small" onClick={() => { const s = Math.sqrt(area); onBlock({ ...block, x: block.x + (block.w - s) / 2, y: block.y + (block.h - s) / 2, w: s, h: s }); }}>Make it square</button>
+          {block.placed && <button className="btn small quiet" onClick={() => onBlock(unplace(block))}>Back to the tray</button>}
+        </div>
+        <p className="small-note">Drag the handles to stretch it; the area stays {m2(area)}. Its area follows the stacking and the net-to-gross factor.</p>
+      </div>
+    );
+  }
+  if (core) {
+    return (
+      <div className="card">
+        <h3>Selected</h3>
+        <div className="pick-title"><b>{core.name}</b></div>
+        <div className="grossing">
+          <input type="number" min={1} step={0.1} value={core.w} aria-label="Core width, m" onChange={(e) => { const v = Number(e.target.value); if (v > 0.5) onCore({ ...core, w: v }); }} />
+          <span style={{ alignSelf: 'center' }}>×</span>
+          <input type="number" min={1} step={0.1} value={core.h} aria-label="Core depth, m" onChange={(e) => { const v = Number(e.target.value); if (v > 0.5) onCore({ ...core, h: v }); }} />
+          <span style={{ alignSelf: 'center', color: 'var(--mute)' }}>m</span>
+        </div>
+        <div className="acts">
+          <button className="btn small" onClick={() => { const name = window.prompt('Name', core.name)?.trim(); if (name) onCore({ ...core, name }); }}>Rename</button>
+          <button className="btn small danger" onClick={() => onDeleteCore(core.id)}>Delete</button>
+        </div>
+      </div>
+    );
+  }
+  return <div className="card"><h3>Selected</h3><p className="small-note" style={{ margin: 0 }}>Click a block or a core. Drag blocks from the tray into the footprint; they snap to the grid and to each other.</p></div>;
+}
+
+function lineStyle(rating: Rating, status: string): { colour: string; width: number; dash?: string } {
+  if (rating === 'E') return status === 'too-far' ? { colour: C.red, width: 3 } : { colour: C.navy, width: 2.5 };
+  if (rating === 'D') return { colour: C.desirable, width: 1.5, dash: '7 5' };
+  return { colour: C.amber, width: 3, dash: '1 7' };
+}

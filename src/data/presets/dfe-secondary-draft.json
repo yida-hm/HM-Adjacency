@@ -1,0 +1,439 @@
+{
+ "format": "hm-adjacency-preset",
+ "version": 1,
+ "name": "Schools: secondary (DfE-based draft)",
+ "status": "draft",
+ "source": "Drafted from DfE publications (2026 Pattern Book, BB103, 2020 GDB, BB93); see docs/research/dfe-school-areas-and-adjacencies.md sections 4.6-4.7. DfE publishes no adjacency matrix: these are our translations of its wording, and cells with basis I are our inference.",
+ "basisKey": {
+  "P": "DfE 2026 Pattern Book",
+  "B": "BB103",
+  "G": "DfE Generic Design Brief 2020 (superseded)",
+  "K": "BB93 acoustics rule",
+  "I": "our inference, no DfE statement"
+ },
+ "departments": [
+  {
+   "code": "ENT",
+   "name": "Entrance and administration",
+   "aliases": [
+    "entrance and administration",
+    "entrance",
+    "administration",
+    "admin",
+    "office",
+    "staff office",
+    "front of house"
+   ]
+  },
+  {
+   "code": "GEN",
+   "name": "General teaching",
+   "aliases": [
+    "general teaching",
+    "general classroom",
+    "classroom",
+    "non practical",
+    "english",
+    "math",
+    "mathematic",
+    "humanities",
+    "modern language",
+    "mfl",
+    "social subject",
+    "secondary fe classroom",
+    "secondary classroom",
+    "business",
+    "computing",
+    "religious"
+   ]
+  },
+  {
+   "code": "SCI",
+   "name": "Science",
+   "aliases": [
+    "science",
+    "laboratory",
+    "lab"
+   ]
+  },
+  {
+   "code": "DT",
+   "name": "D&T, including food",
+   "aliases": [
+    "design and technology",
+    "d and t",
+    "dt",
+    "technology",
+    "technical",
+    "craft design and technology",
+    "cdt",
+    "home economic",
+    "food",
+    "design art and technology"
+   ]
+  },
+  {
+   "code": "ART",
+   "name": "Art",
+   "aliases": [
+    "art",
+    "art and design",
+    "design art and technology"
+   ]
+  },
+  {
+   "code": "MUS",
+   "name": "Music",
+   "aliases": [
+    "music",
+    "music and drama",
+    "performing art"
+   ]
+  },
+  {
+   "code": "DRA",
+   "name": "Drama",
+   "aliases": [
+    "drama",
+    "music and drama",
+    "performing art"
+   ]
+  },
+  {
+   "code": "HALL",
+   "name": "Main hall",
+   "aliases": [
+    "hall",
+    "main hall",
+    "performance and assembly",
+    "assembly",
+    "theatre"
+   ]
+  },
+  {
+   "code": "PE",
+   "name": "Sports hall and studios",
+   "aliases": [
+    "pe",
+    "physical education",
+    "sport",
+    "activity",
+    "sports hall",
+    "games hall",
+    "gym"
+   ]
+  },
+  {
+   "code": "CHG",
+   "name": "PE changing",
+   "aliases": [
+    "changing",
+    "toilet and changing",
+    "pe changing"
+   ]
+  },
+  {
+   "code": "DIN",
+   "name": "Dining",
+   "aliases": [
+    "dining",
+    "dining social",
+    "social",
+    "dining and kitchen",
+    "canteen",
+    "cafe"
+   ]
+  },
+  {
+   "code": "KIT",
+   "name": "Kitchen and servery",
+   "aliases": [
+    "kitchen",
+    "servery",
+    "catering",
+    "dining and kitchen"
+   ]
+  },
+  {
+   "code": "LIB",
+   "name": "Library / LRC",
+   "aliases": [
+    "library",
+    "lrc",
+    "learning resource",
+    "library and lrc"
+   ]
+  },
+  {
+   "code": "SIX",
+   "name": "Sixth form",
+   "aliases": [
+    "sixth form",
+    "post 16",
+    "senior phase"
+   ]
+  },
+  {
+   "code": "SES",
+   "name": "SEND support / resource base",
+   "aliases": [
+    "send",
+    "sen",
+    "asn",
+    "asl",
+    "additional support",
+    "support for learning",
+    "learning support",
+    "send support",
+    "medical",
+    "nurture",
+    "inclusion"
+   ]
+  },
+  {
+   "code": "STF",
+   "name": "Staff social and workrooms",
+   "aliases": [
+    "staff",
+    "staff room",
+    "staff social",
+    "staff social and workroom",
+    "staff area",
+    "workroom",
+    "staff base"
+   ]
+  },
+  {
+   "code": "SVC",
+   "name": "Service yard and deliveries",
+   "aliases": [
+    "service yard",
+    "delivery",
+    "deliveries",
+    "refuse",
+    "bin store"
+   ]
+  }
+ ],
+ "adjacencies": [
+  {
+   "a": "ENT",
+   "b": "HALL",
+   "rating": "D",
+   "basis": "P"
+  },
+  {
+   "a": "ENT",
+   "b": "PE",
+   "rating": "D",
+   "basis": "P"
+  },
+  {
+   "a": "ENT",
+   "b": "SES",
+   "rating": "D",
+   "basis": "P"
+  },
+  {
+   "a": "ENT",
+   "b": "STF",
+   "rating": "D",
+   "basis": "I"
+  },
+  {
+   "a": "ENT",
+   "b": "SVC",
+   "rating": "A",
+   "basis": "B"
+  },
+  {
+   "a": "GEN",
+   "b": "MUS",
+   "rating": "A",
+   "basis": "K"
+  },
+  {
+   "a": "GEN",
+   "b": "KIT",
+   "rating": "A",
+   "basis": "G"
+  },
+  {
+   "a": "GEN",
+   "b": "LIB",
+   "rating": "D",
+   "basis": "P"
+  },
+  {
+   "a": "GEN",
+   "b": "SIX",
+   "rating": "D",
+   "basis": "P"
+  },
+  {
+   "a": "GEN",
+   "b": "SES",
+   "rating": "D",
+   "basis": "P"
+  },
+  {
+   "a": "GEN",
+   "b": "STF",
+   "rating": "D",
+   "basis": "P"
+  },
+  {
+   "a": "SCI",
+   "b": "DT",
+   "rating": "D",
+   "basis": "P"
+  },
+  {
+   "a": "SCI",
+   "b": "MUS",
+   "rating": "A",
+   "basis": "K"
+  },
+  {
+   "a": "DT",
+   "b": "ART",
+   "rating": "D",
+   "basis": "P"
+  },
+  {
+   "a": "DT",
+   "b": "DRA",
+   "rating": "D",
+   "basis": "P"
+  },
+  {
+   "a": "DT",
+   "b": "HALL",
+   "rating": "D",
+   "basis": "P"
+  },
+  {
+   "a": "DT",
+   "b": "SVC",
+   "rating": "E",
+   "basis": "P"
+  },
+  {
+   "a": "MUS",
+   "b": "DRA",
+   "rating": "D",
+   "basis": "P"
+  },
+  {
+   "a": "MUS",
+   "b": "HALL",
+   "rating": "D",
+   "basis": "P",
+   "note": "Performing arts suite: buffer with stores (BB93)."
+  },
+  {
+   "a": "MUS",
+   "b": "LIB",
+   "rating": "A",
+   "basis": "K"
+  },
+  {
+   "a": "MUS",
+   "b": "SIX",
+   "rating": "A",
+   "basis": "K"
+  },
+  {
+   "a": "MUS",
+   "b": "SES",
+   "rating": "A",
+   "basis": "K"
+  },
+  {
+   "a": "MUS",
+   "b": "STF",
+   "rating": "A",
+   "basis": "K"
+  },
+  {
+   "a": "DRA",
+   "b": "HALL",
+   "rating": "D",
+   "basis": "P"
+  },
+  {
+   "a": "DRA",
+   "b": "PE",
+   "rating": "D",
+   "basis": "P"
+  },
+  {
+   "a": "HALL",
+   "b": "PE",
+   "rating": "D",
+   "basis": "P"
+  },
+  {
+   "a": "HALL",
+   "b": "DIN",
+   "rating": "D",
+   "basis": "B"
+  },
+  {
+   "a": "PE",
+   "b": "CHG",
+   "rating": "E",
+   "basis": "I",
+   "note": "Upgraded to Essential: every source wants changing next to the sports hall."
+  },
+  {
+   "a": "DIN",
+   "b": "KIT",
+   "rating": "E",
+   "basis": "P"
+  },
+  {
+   "a": "KIT",
+   "b": "LIB",
+   "rating": "A",
+   "basis": "G"
+  },
+  {
+   "a": "KIT",
+   "b": "SES",
+   "rating": "A",
+   "basis": "G"
+  },
+  {
+   "a": "KIT",
+   "b": "SVC",
+   "rating": "E",
+   "basis": "P"
+  },
+  {
+   "a": "LIB",
+   "b": "SIX",
+   "rating": "D",
+   "basis": "P"
+  },
+  {
+   "a": "LIB",
+   "b": "SES",
+   "rating": "D",
+   "basis": "P"
+  },
+  {
+   "a": "SIX",
+   "b": "STF",
+   "rating": "D",
+   "basis": "P"
+  },
+  {
+   "a": "SES",
+   "b": "STF",
+   "rating": "D",
+   "basis": "P",
+   "note": "Essential at room level (group room to staff workroom)."
+  }
+ ]
+}

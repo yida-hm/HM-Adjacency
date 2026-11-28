@@ -1,0 +1,135 @@
+import { syncDepartments } from '../model/project';
+import { LINE_TYPES, type Adjacency, type AxonSettings, type BubbleLayout, type DesignOption, type Project, type Space } from '../model/types';
+
+/** The project file: one JSON file that is both what you save and what the Revit button reads. */
+export function serializeProject(project: Project): string {
+  return JSON.stringify(project, null, 2);
+}
+
+export function projectFileName(project: Project): string {
+  const safe = (project.info.name || 'Untitled project').replace(/[\\/:*?"<>|]+/g, '-').trim();
+  return `${safe} - HM Adjacency.json`;
+}
+
+/** Parses and checks a project file. Throws with a readable message when it isn't one. */
+export function parseProject(json: string): Project {
+  let data: unknown;
+  try { data = JSON.parse(json); } catch { throw new Error("This file isn't valid JSON, so it isn't an HM Adjacency project."); }
+  const p = data as Partial<Project>;
+  if ((data as { format?: string })?.format === 'hm-adjacency-rooms') {
+    throw new Error('This is a rooms export from Revit, not a project. Use Bring in spaces → Rooms from Revit.');
+  }
+  if (!p || p.format !== 'hm-adjacency') throw new Error("This JSON file isn't an HM Adjacency project.");
+  if (p.version !== 1) throw new Error(`This project was saved by a newer version of HM Adjacency (file version ${String(p.version)}).`);
+  if (!Array.isArray(p.spaces) || !p.info) throw new Error('This project file is incomplete (no spaces or project info).');
+  const spaces = p.spaces.map(checkSpace);
+  const now = new Date().toISOString();
+  return {
+    format: 'hm-adjacency',
+    version: 1,
+    info: { name: String(p.info.name ?? 'Untitled project'), jobNumber: p.info.jobNumber, client: p.info.client },
+    brief: p.brief,
+    bb103: p.bb103,
+    revit: p.revit,
+    adjacencies: Array.isArray(p.adjacencies) ? p.adjacencies.filter(isAdjacency) : undefined,
+    dismissedSuggestions: Array.isArray(p.dismissedSuggestions) ? p.dismissedSuggestions.filter((k) => typeof k === 'string') : undefined,
+    presetsApplied: Array.isArray(p.presetsApplied) ? p.presetsApplied : undefined,
+    bubbles: checkBubbles(p.bubbles),
+    grossing: p.grossing && Number.isFinite(p.grossing.factor) ? { factor: p.grossing.factor, ...(p.grossing.preset ? { preset: String(p.grossing.preset) } : {}) } : undefined,
+    options: checkOptions(p.options),
+    activeOption: typeof p.activeOption === 'string' ? p.activeOption : undefined,
+    axon: p.axon && typeof p.axon === 'object' ? checkAxon(p.axon) : undefined,
+    departments: syncDepartments(Array.isArray(p.departments) ? p.departments : [], spaces),
+    spaces,
+    createdAt: p.createdAt ?? now,
+    updatedAt: p.updatedAt ?? now,
+  };
+}
+
+const isEnd = (r: unknown) => typeof r === 'string' && /^[ds]:./.test(r);
+
+/** Drops damaged matrix entries rather than refusing the whole project. */
+function isAdjacency(e: Adjacency): boolean {
+  return !!e && isEnd(e.a) && isEnd(e.b) && e.a !== e.b && ['E', 'D', 'A'].includes(e.rating);
+}
+
+const num = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+const isRect = (r: { x?: unknown; y?: unknown; w?: unknown; h?: unknown }) => !!r && num(r.x) && num(r.y) && num(r.w) && num(r.h) && r.w > 0 && r.h > 0;
+
+/**
+ * Keeps what's usable of the saved design options. Anything damaged is dropped; the options are then made
+ * consistent with the spaces (rooms put back on a level, blocks resized) when the project is opened.
+ */
+function checkOptions(raw: unknown): DesignOption[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: DesignOption[] = [];
+  for (const o of raw as Partial<DesignOption>[]) {
+    if (!o || typeof o.id !== 'string' || !Array.isArray(o.levels)) continue;
+    const levels = o.levels.filter((l) => l && typeof l.id === 'string' && num(l.height) && l.height > 0)
+      .map((l) => ({ id: l.id, name: String(l.name ?? l.id), height: l.height }));
+    const stacking: DesignOption['stacking'] = {};
+    for (const [sid, counts] of Object.entries(o.stacking ?? {})) {
+      if (!counts || typeof counts !== 'object') continue;
+      stacking[sid] = Object.fromEntries(Object.entries(counts).filter(([, n]) => num(n)));
+    }
+    const option: DesignOption = { id: o.id, name: String(o.name ?? `Option ${o.id}`), levels, stacking };
+    if (o.spans && typeof o.spans === 'object') option.spans = Object.fromEntries(Object.entries(o.spans).filter(([, n]) => num(n)));
+    if (o.footprints && typeof o.footprints === 'object') {
+      option.footprints = Object.fromEntries(Object.entries(o.footprints)
+        .filter(([, pts]) => Array.isArray(pts) && pts.every((p) => p && num(p.x) && num(p.y)))
+        .map(([k, pts]) => [k, pts.map((p) => ({ x: p.x, y: p.y }))]));
+    }
+    if (Array.isArray(o.blocks)) {
+      option.blocks = o.blocks.filter((b) => b && typeof b.dept === 'string' && typeof b.level === 'string' && isRect(b))
+        .map((b) => ({ dept: b.dept, level: b.level, x: b.x, y: b.y, w: b.w, h: b.h, ...(b.placed ? { placed: true } : {}) }));
+    }
+    if (Array.isArray(o.cores)) {
+      option.cores = o.cores.filter((c) => c && typeof c.id === 'string' && (c.kind === 'stair' || c.kind === 'lift') && isRect(c))
+        .map((c) => ({ id: c.id, kind: c.kind, name: String(c.name ?? c.id), x: c.x, y: c.y, w: c.w, h: c.h }));
+    }
+    if (num(o.grid) && o.grid > 0) option.grid = o.grid;
+    out.push(option);
+  }
+  return out.length ? out : undefined;
+}
+
+function checkAxon(a: Partial<AxonSettings>): AxonSettings {
+  return {
+    corner: num(a.corner) ? ((Math.round(a.corner) % 4) + 4) % 4 : 0,
+    ...(num(a.explode) && a.explode >= 0 ? { explode: a.explode } : {}),
+    labels: a.labels !== false,
+    projection: a.projection === 'planometric' ? 'planometric' : 'iso',
+    show: a.show === 'bubbles' ? 'bubbles' : 'blocks',
+  };
+}
+
+/** Keeps what's usable of a saved bubble layout; a damaged position only means that bubble is placed afresh. */
+function checkBubbles(b: BubbleLayout | undefined): BubbleLayout | undefined {
+  if (!b || typeof b !== 'object') return undefined;
+  const positions: BubbleLayout['positions'] = {};
+  for (const [k, v] of Object.entries(b.positions ?? {})) {
+    if (isEnd(k) && v && Number.isFinite(v.x) && Number.isFinite(v.y)) positions[k] = { x: v.x, y: v.y, ...(v.pinned ? { pinned: true } : {}) };
+  }
+  return {
+    positions,
+    expanded: Array.isArray(b.expanded) ? b.expanded.filter((k) => typeof k === 'string') : [],
+    ...(typeof b.sig === 'string' ? { sig: b.sig } : {}),
+  };
+}
+
+function checkSpace(s: Space, i: number): Space {
+  const where = `space ${i + 1}`;
+  if (!s || typeof s.id !== 'string' || !s.id) throw new Error(`The project file is damaged: ${where} has no ID.`);
+  if (!['brief', 'manual', 'bb103', 'revit'].includes(s.source)) throw new Error(`The project file is damaged: ${s.id} has an unknown source.`);
+  return {
+    ...s,
+    name: String(s.name ?? ''),
+    facility: String(s.facility ?? ''),
+    department: String(s.department ?? ''),
+    lineType: LINE_TYPES.includes(s.lineType) ? s.lineType : 'Room',
+    quantity: Number.isFinite(s.quantity) ? s.quantity : 1,
+    areaEach: Number.isFinite(s.areaEach) ? s.areaEach : 0,
+    status: s.status === 'existing' ? 'existing' : 'new',
+    included: s.included !== false,
+  };
+}

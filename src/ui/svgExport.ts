@@ -1,0 +1,82 @@
+import { download } from '../io/browserFiles';
+
+/** Downloads of a drawing as SVG or PNG (Q31). Elements marked data-ui (handles, selection, grid) are left out. */
+
+export const FONT = '"HK Grotesk Pro", "Hanken Grotesk", "Segoe UI", Arial, sans-serif';
+
+export const safeName = (name: string) => (name || 'Untitled project').replace(/[\\/:*?"<>|]+/g, '-').trim();
+
+export function svgMarkup(svg: SVGSVGElement, w: number, h: number, title?: string): string {
+  const el = svg.cloneNode(true) as SVGSVGElement;
+  el.querySelectorAll('[data-ui]').forEach((x) => x.remove());
+  el.querySelectorAll('[data-dim]').forEach((x) => x.removeAttribute('opacity'));
+  const ns = 'http://www.w3.org/2000/svg';
+  el.setAttribute('xmlns', ns);
+  el.setAttribute('width', String(w));
+  el.setAttribute('height', String(h));
+  el.setAttribute('viewBox', `0 0 ${w} ${h}`);
+  el.setAttribute('font-family', FONT);
+  const bg = document.createElementNS(ns, 'rect');
+  bg.setAttribute('width', String(w)); bg.setAttribute('height', String(h)); bg.setAttribute('fill', '#fff');
+  el.insertBefore(bg, el.firstChild);
+  if (title) {
+    const t = document.createElementNS(ns, 'text');
+    t.setAttribute('x', '16'); t.setAttribute('y', '26'); t.setAttribute('font-size', '15');
+    t.setAttribute('font-weight', '600'); t.setAttribute('fill', '#1D3C5E');
+    t.textContent = title;
+    el.appendChild(t);
+  }
+  return new XMLSerializer().serializeToString(el);
+}
+
+export function downloadSvg(svg: SVGSVGElement, w: number, h: number, title: string, fileName: string) {
+  download(`${fileName}.svg`, svgMarkup(svg, w, h, title), 'image/svg+xml');
+}
+
+/** At twice the screen resolution. */
+export async function downloadPng(svg: SVGSVGElement, w: number, h: number, title: string, fileName: string) {
+  const url = URL.createObjectURL(new Blob([svgMarkup(svg, w, h, title)], { type: 'image/svg+xml' }));
+  try {
+    const img = new Image();
+    await new Promise<void>((resolve, reject) => {
+      img.onload = () => resolve();
+      img.onerror = () => reject(new Error('The drawing could not be made into a picture.'));
+      img.src = url;
+    });
+    const canvas = document.createElement('canvas');
+    canvas.width = w * 2; canvas.height = h * 2;
+    const ctx = canvas.getContext('2d')!;
+    ctx.scale(2, 2);
+    ctx.drawImage(img, 0, 0, w, h);
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
+    if (!blob) throw new Error('The picture could not be made.');
+    download(`${fileName}.png`, blob);
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+/** Word-wraps a label into at most `max` lines of about `width` characters. */
+export function wrap(text: string, width: number, max: number): string[] {
+  const lines: string[] = [];
+  let cur = '';
+  for (const w of text.split(/\s+/).filter(Boolean)) {
+    if (!cur) cur = w;
+    else if (`${cur} ${w}`.length <= width) cur = `${cur} ${w}`;
+    else { lines.push(cur); cur = w; }
+  }
+  if (cur) lines.push(cur);
+  const out = lines.slice(0, max).map((l) => (l.length > width ? `${l.slice(0, Math.max(1, width - 1))}…` : l));
+  if (lines.length > max) {
+    const last = out[max - 1];
+    out[max - 1] = `${last.length >= width ? last.slice(0, Math.max(1, width - 1)) : last}…`;
+  }
+  return out;
+}
+
+/** A round length for a scale bar: 1, 2 or 5 × 10ⁿ metres. */
+export function niceMetres(target: number): number {
+  const p = 10 ** Math.floor(Math.log10(Math.max(target, 0.1)));
+  const f = target / p;
+  return (f >= 5 ? 5 : f >= 2 ? 2 : 1) * p;
+}
