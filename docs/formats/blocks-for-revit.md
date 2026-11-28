@@ -52,6 +52,8 @@ A made-up example: [test-data/sample-project-blocks.json](../../test-data/sample
 - One block per department per level (Q26). `dept` is the department key: `"Facility › Department"` (with the
   character U+203A and a space either side) when the brief has facilities, otherwise just the department name.
   The Area's name is the department part.
+- A block may have `radius` and an option `cornerRadius` (rounded corners, metres). They are drawing only: make
+  the Area a rectangle and ignore them.
 - Only blocks with `"placed": true` are on the plan. Blocks without it are still in the tray beside the footprint:
   skip them and say which.
 - A block's area already includes its share of circulation and walls (net × the net-to-gross factor), and any void

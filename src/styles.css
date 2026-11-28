@@ -404,3 +404,31 @@ button.swatch { display: block; }
 .custom .hex { width: 92px; border: 1px solid var(--hair); border-radius: 8px; padding: 5px 8px; font: inherit; font-variant-numeric: tabular-nums; text-transform: uppercase; }
 .cpick .warn-text { color: var(--warn-ink); font-size: 12px; }
 @media (max-width: 860px) { .dialog .content.colours, .cgrid { grid-template-columns: 1fr; overflow-y: auto; } .colours > div { overflow: visible; } }
+
+/* ---- block plan corner radius ---- */
+input.radius { width: 56px; border: 1px solid var(--hair); border-radius: 6px; padding: 2px 4px; text-align: right; font-variant-numeric: tabular-nums; }
+.radius-row { align-items: center; }
+.radius-row input.radius { width: 52px; }
+
+/* ---- matrix help ---- */
+.pairline { margin: 0 0 8px; min-height: 22px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 14px; }
+.pairline.muted, .pairline .muted { color: var(--mute); }
+.pairline .chip { display: inline-block; width: 12px; height: 12px; border-radius: 3px; }
+.pairline .what { margin-left: 6px; padding: 1px 8px; border-radius: 10px; background: var(--tint); color: var(--navy); font-size: 13px; }
+.pairline .what.rE { background: var(--navy); color: #fff; }
+.pairline .what.rD { background: var(--sky); color: var(--navy); }
+.pairline .what.rA { background: #c0392b; color: #fff; }
+.pairline .warn { color: var(--warn-ink); font-size: 13px; }
+.tip.matrix-start { margin: 0 0 12px; line-height: 1.5; }
+.tip.matrix-start .btn { margin-left: 6px; }
+.dialog.guide .content section { margin-bottom: 6px; }
+.dialog.guide .content p { margin: 4px 0 8px; line-height: 1.5; }
+.dialog.guide ol { padding-left: 20px; }
+.dialog.guide ol li { margin: 4px 0; line-height: 1.45; }
+.dialog.guide ul.ratings { list-style: none; padding: 0; margin: 6px 0 10px; display: grid; gap: 6px; }
+.dialog.guide ul.ratings li { display: flex; gap: 10px; align-items: flex-start; line-height: 1.45; }
+.dialog.guide ul.ratings .key { flex: none; margin-top: 1px; }
+.dialog.guide ul.ratings .key:not(.rE):not(.rD):not(.rA) { background: #fff; border: 1px solid var(--hair); color: var(--mute); }
+svg.matrix.example { margin: 6px 0 4px; }
+.matrix.example .callout { font-size: 13px; font-weight: 600; fill: #c0392b; }
+.matrix.example .follow line { stroke: #c0392b; stroke-width: 2; stroke-dasharray: 5 3; }

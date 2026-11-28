@@ -142,6 +142,8 @@ export interface Block {
   h: number;
   /** Moved onto the plan by the user. Blocks not yet placed wait in a tray beside the footprint. */
   placed?: boolean;
+  /** Corner radius, metres, for this block only; not set: the plan's. Drawing only: areas are of the rectangle. */
+  radius?: number;
 }
 
 /** A stair or lift core: the same rectangle on every level, counted in gross (Q34). */
@@ -171,6 +173,8 @@ export interface DesignOption {
   cores?: Core[];
   /** Block plan snap grid, metres. */
   grid?: number;
+  /** Corner radius of the department blocks, metres (0 or not set: square corners). Drawing only. */
+  cornerRadius?: number;
 }
 
 /** Net-to-gross factor (Q34, Q42). */

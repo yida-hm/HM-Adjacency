@@ -1,4 +1,5 @@
 import { buildGraph, freshLayout } from './bubbles';
+import { cornerRadius, roundedOutline } from './blockplan';
 import { blockArea, summarise } from './stacking';
 import type { AxonSettings, DesignOption, Point, Project } from './types';
 
@@ -74,9 +75,14 @@ export function projector(settings: Pick<AxonSettings, 'corner' | 'projection'>,
   return { pq, toScreen, at: (x: number, y: number, z: number): XY => { const [p, q] = pq(x, y); return toScreen(p, q, z); } };
 }
 
-type Box = { p0: number; p1: number; q0: number; q1: number; z0: number; z1: number; fill: string; stroke: string; dept?: string };
+type Box = {
+  p0: number; p1: number; q0: number; q1: number; z0: number; z1: number; fill: string; stroke: string; dept?: string;
+  /** A block with rounded corners: its outline in (p, q). */
+  outline?: XY[];
+};
 
 function boxFaces(b: Box, toScreen: (p: number, q: number, z: number) => XY): Face[] {
+  if (b.outline) return roundedFaces(b, b.outline, toScreen);
   const s = (p: number, q: number, z: number) => toScreen(p, q, z);
   const side = b.fill === '#ffffff' ? '#e9edf1' : shade(b.fill, 0.78);
   const front = b.fill === '#ffffff' ? '#d8dee5' : shade(b.fill, 0.62);
@@ -85,6 +91,31 @@ function boxFaces(b: Box, toScreen: (p: number, q: number, z: number) => XY): Fa
     { points: [s(b.p0, b.q1, b.z0), s(b.p1, b.q1, b.z0), s(b.p1, b.q1, b.z1), s(b.p0, b.q1, b.z1)], fill: front, stroke: b.stroke },
     { points: [s(b.p0, b.q0, b.z1), s(b.p1, b.q0, b.z1), s(b.p1, b.q1, b.z1), s(b.p0, b.q1, b.z1)], fill: b.fill, stroke: b.stroke },
   ];
+}
+
+/**
+ * A block with rounded corners: the sides facing the viewer, shaded from the side tone (facing +p) to the front
+ * tone (facing +q) as they turn, then the top. Sides have no outline of their own, so the curve reads as one.
+ */
+function roundedFaces(b: Box, outline: XY[], toScreen: (p: number, q: number, z: number) => XY): Face[] {
+  const pts = [...outline];
+  let area = 0;
+  for (let i = 0; i < pts.length; i++) { const a = pts[i], c = pts[(i + 1) % pts.length]; area += a[0] * c[1] - c[0] * a[1]; }
+  if (area < 0) pts.reverse();
+  const sides: { mid: number; face: Face }[] = [];
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i], c = pts[(i + 1) % pts.length];
+    const nx = c[1] - a[1], ny = a[0] - c[0];
+    if (nx + ny <= 1e-9) continue;
+    const turn = Math.min(1, Math.max(0, Math.atan2(ny, nx) / (Math.PI / 2)));
+    const fill = shade(b.fill, 0.78 - 0.16 * turn);
+    sides.push({
+      mid: a[0] + c[0] + a[1] + c[1],
+      face: { points: [toScreen(a[0], a[1], b.z0), toScreen(c[0], c[1], b.z0), toScreen(c[0], c[1], b.z1), toScreen(a[0], a[1], b.z1)], fill, stroke: fill, strokeWidth: 0.6 },
+    });
+  }
+  sides.sort((x, y) => x.mid - y.mid);
+  return [...sides.map((s) => s.face), { points: pts.map(([p, q]) => toScreen(p, q, b.z1)), fill: b.fill, stroke: b.stroke }];
 }
 
 /**
@@ -213,11 +244,13 @@ export function buildAxon(project: Project, option: DesignOption, settings: Axon
     } else {
       if (outline) faces.push(...slabFaces(outline, base, pq, toScreen));
       const boxes: Box[] = [];
-      const toBox = (r: { x: number; y: number; w: number; h: number }, fill: string, stroke: string, dept?: string): Box => {
+      const toBox = (r: { x: number; y: number; w: number; h: number }, fill: string, stroke: string, dept?: string, radius = 0): Box => {
         const a = pq(r.x, r.y), b = pq(r.x + r.w, r.y + r.h);
-        return { p0: Math.min(a[0], b[0]), p1: Math.max(a[0], b[0]), q0: Math.min(a[1], b[1]), q1: Math.max(a[1], b[1]), z0: base, z1: top, fill, stroke, dept };
+        const box: Box = { p0: Math.min(a[0], b[0]), p1: Math.max(a[0], b[0]), q0: Math.min(a[1], b[1]), q1: Math.max(a[1], b[1]), z0: base, z1: top, fill, stroke, dept };
+        if (radius > 0) box.outline = roundedOutline(r, radius).map((p) => pq(p.x, p.y));
+        return box;
       };
-      for (const b of placed.filter((x) => x.level === level.id)) { boxes.push(toBox(b, colour.get(b.dept) ?? '#999999', '#ffffff', b.dept)); depts.add(b.dept); }
+      for (const b of placed.filter((x) => x.level === level.id)) { boxes.push(toBox(b, colour.get(b.dept) ?? '#999999', '#ffffff', b.dept, cornerRadius(option, b))); depts.add(b.dept); }
       for (const c of cores) boxes.push(toBox(c, '#ffffff', '#5b6670'));
       for (const b of depthOrder(boxes)) {
         faces.push(...boxFaces(b, toScreen));

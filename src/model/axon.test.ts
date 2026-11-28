@@ -58,6 +58,14 @@ describe('buildAxon', () => {
     expect(apart.bounds.y1 - apart.bounds.y0).toBeGreaterThan(together.bounds.y1 - together.bounds.y0 + 7.9);
   });
 
+  it('draws blocks with rounded corners as rounded prisms, with more faces and a curved top', () => {
+    const square = buildAxon(project, option, DEFAULT_AXON).levels[0].faces.length;
+    const round = buildAxon(project, { ...option, cornerRadius: 2 }, DEFAULT_AXON).levels[0];
+    expect(round.faces.length).toBeGreaterThan(square);
+    expect(Math.max(...round.faces.map((f) => f.points.length))).toBeGreaterThan(20); // a block's rounded top
+    expect(round.anchors).toHaveLength(3);
+  });
+
   it('draws department discs on each level for the 3D bubble view', () => {
     const s = buildAxon(project, option, { ...DEFAULT_AXON, show: 'bubbles' });
     expect(s.levels[0].anchors).toHaveLength(4); // every department on the level, placed or not

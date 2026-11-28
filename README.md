@@ -105,6 +105,8 @@ python -I tools/extract_dfe_models.py <Schedule_of_Spaces.xlsx> src/data/dfeMode
 
 ## The matrix
 
+- **Help**: *How to use* (toolbar) opens a short guide with a worked example; an empty matrix shows a
+  getting-started card; pointing at a diamond names the pair and its rating above the matrix.
 - **Ratings** (Q5): Essential, Desirable, Avoid; no entry means no requirement. Click a cell to cycle; shift-click
   or right-click goes back.
 - **Pairs** (Q17): department ↔ department, space ↔ space, space ↔ department. Click a department to show its spaces.
@@ -173,6 +175,9 @@ python -I tools/extract_dfe_models.py <Schedule_of_Spaces.xlsx> src/data/dfeMode
 - **Moving and stretching** (Q27): drag to move; the four edge handles stretch a block keeping its area. Edges snap
   to other blocks, cores and footprint corners within 8 pixels, otherwise to the grid (0.5 m by default). No
   auto-arrange.
+- **Rounded corners**: *Corners* (toolbar) sets a radius for every block of the option; a block's own radius (Selected
+  card) overrides it. Drawn in the plan, the axon and downloads; areas, fit and rules still use the full rectangle,
+  and the Revit button makes rectangles.
 - **Footprint** (Q27): a rectangle typed in, or an outline drawn corner by corner, per level or copied to every
   level. A first footprint is sized for the largest level. Site outline import is for later.
 - **Cores** (Q34): stairs (6.6 × 3.0 m) and lifts (2.5 × 2.5 m), the same on every level, counted in gross. The
@@ -225,8 +230,8 @@ bubbles?     { positions: { "<d:… or s:…>": { x, y, pinned? } }, expanded: [
 grossing?    { factor, preset? }
 options?     [ { id, name, levels: [ { id, name, height } ],          levels bottom to top, heights in metres
                  stacking: { <space id>: { <level id>: rooms } }, spans?: { <space id>: storeys },
-                 footprints?: { <level id>: [ { x, y } ] }, blocks?: [ { dept, level, x, y, w, h, placed? } ],
-                 cores?: [ { id, kind: "stair"|"lift", name, x, y, w, h } ], grid? } ]
+                 footprints?: { <level id>: [ { x, y } ] }, blocks?: [ { dept, level, x, y, w, h, placed?, radius? } ],
+                 cores?: [ { id, kind: "stair"|"lift", name, x, y, w, h } ], grid?, cornerRadius? } ]
                                                       plan metres, x east, y north; (x, y) = south-west corner
 activeOption?, axon?: { corner, explode?, labels, projection: "iso"|"planometric", show: "blocks"|"bubbles" }
 dismissedSuggestions?, presetsApplied?, bb103?, revit?

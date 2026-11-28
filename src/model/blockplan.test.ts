@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { deptRef, setRating } from './adjacency';
 import {
-  addCore, blockLinks, coresForFloorLinks, levelFit, pointInPolygon, polygonArea, rectangle, rectInPolygon, snapRect, stretchBlock,
-  suggestedFootprint, syncBlocks,
+  addCore, blockLinks, cornerRadius, coresForFloorLinks, levelFit, pointInPolygon, polygonArea, rectangle, rectInPolygon, roundedArea,
+  roundedOutline, snapRect, stretchBlock, suggestedFootprint, syncBlocks,
 } from './blockplan';
+import { parseProject, serializeProject } from '../io/projectFile';
 import { createOption, normaliseOption } from './options';
 import { createProject, touch } from './project';
 import { moveRooms, setSpan } from './stacking';
@@ -151,5 +152,40 @@ describe('the sample file the Revit button is tested with', () => {
     const p = parseProject(JSON.stringify(sample));
     expect(normaliseOptions(p).options).toEqual(p.options);
     expect(p.options![0].blocks!.filter((b) => b.placed)).toHaveLength(4);
+  });
+});
+
+describe('rounded corners', () => {
+  const b = { x: 0, y: 0, w: 20, h: 10 };
+
+  it("use the block's own radius, else the plan's, never more than half the shorter side", () => {
+    expect(cornerRadius({}, b)).toBe(0);
+    expect(cornerRadius({ cornerRadius: 2 }, b)).toBe(2);
+    expect(cornerRadius({ cornerRadius: 2 }, { ...b, radius: 0 })).toBe(0);
+    expect(cornerRadius({ cornerRadius: 2 }, { ...b, radius: 3 })).toBe(3);
+    expect(cornerRadius({ cornerRadius: 50 }, b)).toBe(5);
+  });
+
+  it('draw an outline inside the rectangle whose area matches the rounded shape', () => {
+    const pts = roundedOutline(b, 3);
+    expect(pts).toHaveLength(4 * 7);
+    for (const p of pts) {
+      expect(p.x).toBeGreaterThanOrEqual(-1e-9); expect(p.x).toBeLessThanOrEqual(20 + 1e-9);
+      expect(p.y).toBeGreaterThanOrEqual(-1e-9); expect(p.y).toBeLessThanOrEqual(10 + 1e-9);
+    }
+    expect(roundedArea(20, 10, 3)).toBeCloseTo(200 - (4 - Math.PI) * 9);
+    expect(Math.abs(polygonArea(pts) - roundedArea(20, 10, 3))).toBeLessThan(0.5);
+    expect(roundedOutline(b, 0)).toHaveLength(4);
+  });
+
+  it('are saved with the project and opened again; a negative radius is dropped', () => {
+    const p = school();
+    const o: DesignOption = { ...createOption(p), cornerRadius: 1.5 };
+    const opt = normaliseOption(p, o);
+    const blocks = (opt.blocks ?? []).map((x, i) => (i === 0 ? { ...x, radius: 4 } : i === 1 ? { ...x, radius: -1 } : x));
+    const back = parseProject(serializeProject({ ...p, options: [{ ...opt, blocks }] })).options![0];
+    expect(back.cornerRadius).toBe(1.5);
+    expect(back.blocks![0].radius).toBe(4);
+    expect(back.blocks![1].radius).toBeUndefined();
   });
 });

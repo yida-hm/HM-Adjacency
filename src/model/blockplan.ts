@@ -21,6 +21,35 @@ const MIN_SIDE = 2;
 
 export type Rect = { x: number; y: number; w: number; h: number };
 
+// ---- rounded corners (drawing only: areas, fit and rules use the rectangle) ----
+
+/** The corner radius a block is drawn with: its own, else the plan's, never more than half its shorter side. */
+export function cornerRadius(option: Pick<DesignOption, 'cornerRadius'>, b: Rect & { radius?: number }): number {
+  const r = b.radius ?? option.cornerRadius ?? 0;
+  return Number.isFinite(r) ? Math.max(0, Math.min(r, b.w / 2, b.h / 2)) : 0;
+}
+
+/** Area of a rectangle with rounded corners: each corner cuts off (1 - π/4) r². */
+export function roundedArea(w: number, h: number, r: number): number {
+  return w * h - (4 - Math.PI) * r * r;
+}
+
+/** Outline of a rectangle with rounded corners, anticlockwise from the south-east, `seg` straight pieces per corner. */
+export function roundedOutline(b: Rect, r: number, seg = 6): Point[] {
+  if (r <= 0) return [{ x: b.x, y: b.y }, { x: b.x + b.w, y: b.y }, { x: b.x + b.w, y: b.y + b.h }, { x: b.x, y: b.y + b.h }];
+  const corners: [number, number, number][] = [
+    [b.x + b.w - r, b.y + r, -90], [b.x + b.w - r, b.y + b.h - r, 0], [b.x + r, b.y + b.h - r, 90], [b.x + r, b.y + r, 180],
+  ];
+  const out: Point[] = [];
+  for (const [cx, cy, start] of corners) {
+    for (let i = 0; i <= seg; i++) {
+      const t = ((start + (90 * i) / seg) * Math.PI) / 180;
+      out.push({ x: cx + r * Math.cos(t), y: cy + r * Math.sin(t) });
+    }
+  }
+  return out;
+}
+
 // ---- geometry ----
 
 export function polygonArea(pts: Point[]): number {

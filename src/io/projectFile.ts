@@ -96,13 +96,14 @@ function checkOptions(raw: unknown): DesignOption[] | undefined {
     }
     if (Array.isArray(o.blocks)) {
       option.blocks = o.blocks.filter((b) => b && typeof b.dept === 'string' && typeof b.level === 'string' && isRect(b))
-        .map((b) => ({ dept: b.dept, level: b.level, x: b.x, y: b.y, w: b.w, h: b.h, ...(b.placed ? { placed: true } : {}) }));
+        .map((b) => ({ dept: b.dept, level: b.level, x: b.x, y: b.y, w: b.w, h: b.h, ...(b.placed ? { placed: true } : {}), ...(num(b.radius) && b.radius >= 0 ? { radius: b.radius } : {}) }));
     }
     if (Array.isArray(o.cores)) {
       option.cores = o.cores.filter((c) => c && typeof c.id === 'string' && (c.kind === 'stair' || c.kind === 'lift') && isRect(c))
         .map((c) => ({ id: c.id, kind: c.kind, name: String(c.name ?? c.id), x: c.x, y: c.y, w: c.w, h: c.h }));
     }
     if (num(o.grid) && o.grid > 0) option.grid = o.grid;
+    if (num(o.cornerRadius) && o.cornerRadius > 0) option.cornerRadius = o.cornerRadius;
     out.push(option);
   }
   return out.length ? out : undefined;

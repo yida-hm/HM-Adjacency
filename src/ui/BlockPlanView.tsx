@@ -4,6 +4,7 @@ import { endLabel, RATING_LABEL } from '../model/adjacency';
 import {
   addCore, blockLinks, bounds, CORE_REACH, coresForFloorLinks, DEFAULT_GRID, levelFit, polygonArea, rectangle, snapEdges, snapRect,
   snapValue, stretchBlock, suggestedFootprint, unplace, type Rect,
+  cornerRadius, roundedArea,
 } from '../model/blockplan';
 import { activeOption, withOption } from '../model/options';
 import { splitDeptKey } from '../model/project';
@@ -299,7 +300,7 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
           )}
         </div>
         <SelectedCard
-          block={selBlock} core={selCore} level={level.name} colour={colour}
+          block={selBlock} core={selCore} level={level.name} colour={colour} planRadius={option.cornerRadius ?? 0}
           voidArea={selBlock ? (deptOnLevel(selBlock.dept)?.void ?? 0) * summary.spread : 0}
           onBlock={(b) => edit((o) => ({ ...o, blocks: (o.blocks ?? []).map((x) => (x.dept === b.dept && x.level === b.level ? b : x)) }))}
           onCore={(c) => edit((o) => ({ ...o, cores: (o.cores ?? []).map((x) => (x.id === c.id ? c : x)) }))}
@@ -323,6 +324,10 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
               {[0.25, 0.5, 1, 1.2, 1.5, 3].map((g) => <option key={g} value={g}>{g} m</option>)}
             </select>
           </label>
+          <label className="check" title="Corner radius of the department blocks. Drawing only: areas are of the full rectangle.">Corners
+            <input className="radius" type="number" min={0} step={0.5} value={option.cornerRadius ?? 0} aria-label="Corner radius, m"
+              onChange={(e) => { const r = Math.max(0, Number(e.target.value) || 0); edit(({ cornerRadius: _, ...o }) => (r ? { ...o, cornerRadius: r } : o)); }} /> m
+          </label>
           <ColoursButton />
           <button className="btn small" onClick={() => setView(null)} disabled={!view}>Fit</button>
           <button className="btn small" onClick={() => exportAs('svg')}>SVG</button>
@@ -340,20 +345,21 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
             <Grid v={v} size={size} grid={grid} />
             {footprint && <polygon points={footprint.map((p) => `${X(p.x)},${Y(p.y)}`).join(' ')} fill="#f3f5f7" stroke={C.sub} strokeWidth={1.5} />}
             {ghosts.map((b) => (
-              <rect key={`g-${b.dept}`} x={X(b.x)} y={Y(b.y + b.h)} width={b.w * v.k} height={b.h * v.k} fill="none" stroke="#9aa3ad" strokeDasharray="4 3" strokeWidth={1} pointerEvents="none" />
+              <rect key={`g-${b.dept}`} x={X(b.x)} y={Y(b.y + b.h)} width={b.w * v.k} height={b.h * v.k} rx={cornerRadius(option, b) * v.k} fill="none" stroke="#9aa3ad" strokeDasharray="4 3" strokeWidth={1} pointerEvents="none" />
             ))}
             {blocks.some((b) => !b.placed) && <TrayLabel blocks={blocks.filter((b) => !b.placed)} X={X} Y={Y} />}
             {blocks.map((b) => {
               const isSel = selBlock?.dept === b.dept;
               const bad = flagged.has(b.dept);
               const voidHere = (deptOnLevel(b.dept)?.void ?? 0) > 0;
+              const rx = cornerRadius(option, b) * v.k;
               return (
                 <g key={b.dept} onPointerDown={(e) => downBlock(e, b)} style={{ cursor: 'grab' }}>
-                  <rect x={X(b.x)} y={Y(b.y + b.h)} width={b.w * v.k} height={b.h * v.k} fill={colour.get(b.dept) ?? '#999'}
+                  <rect x={X(b.x)} y={Y(b.y + b.h)} width={b.w * v.k} height={b.h * v.k} rx={rx} fill={colour.get(b.dept) ?? '#999'}
                     fillOpacity={b.placed ? 0.88 : 0.5} stroke={bad ? C.red : '#fff'} strokeWidth={bad ? 2.5 : 1.5} strokeDasharray={b.placed ? undefined : '5 3'} />
-                  {voidHere && <rect x={X(b.x)} y={Y(b.y + b.h)} width={b.w * v.k} height={b.h * v.k} fill="url(#void-hatch)" pointerEvents="none" />}
+                  {voidHere && <rect x={X(b.x)} y={Y(b.y + b.h)} width={b.w * v.k} height={b.h * v.k} rx={rx} fill="url(#void-hatch)" pointerEvents="none" />}
                   <BlockLabel b={b} k={v.k} X={X} Y={Y} voidHere={voidHere} />
-                  {isSel && <rect data-ui x={X(b.x) - 2} y={Y(b.y + b.h) - 2} width={b.w * v.k + 4} height={b.h * v.k + 4} fill="none" stroke={C.navy} strokeWidth={2.5} pointerEvents="none" />}
+                  {isSel && <rect data-ui x={X(b.x) - 2} y={Y(b.y + b.h) - 2} width={b.w * v.k + 4} height={b.h * v.k + 4} rx={rx ? rx + 2 : 0} fill="none" stroke={C.navy} strokeWidth={2.5} pointerEvents="none" />}
                   <title>{`${splitDeptKey(b.dept)[1]}: ${m2(b.w * b.h)}, ${len(b.w)} × ${len(b.h)}${b.placed ? '' : '. Drag it into the footprint.'}`}</title>
                 </g>
               );
@@ -513,8 +519,8 @@ function FootprintCard({ option, levelId, drawing, onRect, onDraw, onCopy }: {
   );
 }
 
-function SelectedCard({ block, core, level, colour, voidArea, onBlock, onCore, onDeleteCore }: {
-  block?: Block; core?: Core; level: string; colour: Map<string, string>; voidArea: number;
+function SelectedCard({ block, core, level, colour, planRadius, voidArea, onBlock, onCore, onDeleteCore }: {
+  block?: Block; core?: Core; level: string; colour: Map<string, string>; planRadius: number; voidArea: number;
   onBlock: (b: Block) => void; onCore: (c: Core) => void; onDeleteCore: (id: string) => void;
 }) {
   if (block) {
@@ -526,6 +532,14 @@ function SelectedCard({ block, core, level, colour, voidArea, onBlock, onCore, o
         <div className="stat"><span>On {level}</span><b>{m2(area)}</b></div>
         {voidArea > 0 && <div className="stat"><span>of which void</span><b>{m2(voidArea)}</b></div>}
         <div className="stat"><span>Size</span><b>{len(block.w)} × {len(block.h)}</b></div>
+        <label className="stat radius-row"><span>Corner radius</span>
+          <span><input className="radius" type="number" min={0} step={0.5} value={block.radius ?? ''} placeholder={String(planRadius)} aria-label="Corner radius for this block, m"
+            onChange={(e) => { const t = e.target.value.trim(); const n = { ...block }; if (t === '') delete n.radius; else n.radius = Math.max(0, Number(t) || 0); onBlock(n); }} /> m</span>
+        </label>
+        {(() => {
+          const r = cornerRadius({ cornerRadius: planRadius }, block);
+          return r > 0 ? <p className="small-note" style={{ marginTop: 2 }}>Drawn {m2(roundedArea(block.w, block.h, r))} with rounded corners; areas count the full rectangle.{block.radius === undefined ? ' Same radius as the plan (Corners); type one to change just this block.' : ''}</p> : null;
+        })()}
         <div className="acts">
           <button className="btn small" onClick={() => { const s = Math.sqrt(area); onBlock({ ...block, x: block.x + (block.w - s) / 2, y: block.y + (block.h - s) / 2, w: s, h: s }); }}>Make it square</button>
           {block.placed && <button className="btn small quiet" onClick={() => onBlock(unplace(block))}>Back to the tray</button>}

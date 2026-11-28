@@ -6,6 +6,7 @@ import {
 import { deptKey, lineArea, splitDeptKey } from '../model/project';
 import type { Adjacency, EndRef, Project, Rating } from '../model/types';
 import type { Action } from '../state/store';
+import { MatrixGuide, MatrixStart } from './MatrixGuide';
 
 /** The half-matrix (Q36): departments by default, expand one to rate its spaces; click a cell to cycle its rating. */
 
@@ -48,6 +49,7 @@ export function MatrixView({ project, dispatch, side }: Props) {
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [hover, setHover] = useState<[number, number] | null>(null);
   const [selected, setSelected] = useState<[EndRef, EndRef] | null>(null);
+  const [guide, setGuide] = useState(false);
   const spaces = useMemo(() => spaceIndex(project), [project]);
 
   const rows = useMemo<Row[]>(() => {
@@ -164,7 +166,12 @@ export function MatrixView({ project, dispatch, side }: Props) {
           <h2>Adjacency matrix</h2>
           <button className="btn small" onClick={() => setExpanded(new Set(allKeys))}>Expand all</button>
           <button className="btn small" onClick={() => setExpanded(new Set())}>Collapse all</button>
+          <span className="sep" />
+          <button className="btn small" onClick={() => setGuide(true)}>How to use</button>
         </div>
+        {guide && <MatrixGuide onClose={() => setGuide(false)} />}
+        {n >= 2 && !project.adjacencies?.length && <MatrixStart onGuide={() => setGuide(true)} />}
+        {n >= 2 && <PairLine a={hover && rows[hover[0]]} b={hover && rows[hover[1]]} cell={hover ? cellAt(hover[0], hover[1]) : null} />}
         {n < 2 ? <p className="tip">The matrix needs at least two departments with counted spaces.</p> : (
           <svg className="matrix" width={width} height={height} onMouseLeave={() => setHover(null)} role="grid" aria-label="Adjacency matrix">
             {rows.map((r, i) => {
@@ -218,6 +225,23 @@ function Guides({ i, j }: { i: number; j: number }) {
       <line x1={LABEL_W} y1={i * H + H / 2} x2={cx} y2={cy} />
       <line x1={LABEL_W} y1={j * H + H / 2} x2={cx} y2={cy} />
     </g>
+  );
+}
+
+/** Names the pair under the pointer, so it's clear which two rows a diamond joins. */
+function PairLine({ a, b, cell }: { a: Row | null; b: Row | null; cell: Cell | null }) {
+  if (!a || !b || !cell) return <p className="pairline muted">Point at a diamond to see which two rows it joins; click it to rate them.</p>;
+  const shown = cell.explicit?.rating ?? strongest(cell.rolled);
+  const what = cell.self ? `${b.label} is one of ${a.label}'s rooms`
+    : cell.explicit ? `${RATING_LABEL[cell.explicit.rating]} (${SOURCE_LABEL[cell.explicit.source]})`
+      : shown ? `${RATING_LABEL[shown]}, rolled up from its rooms` : 'no requirement: click to rate';
+  return (
+    <p className="pairline">
+      <span className="chip" style={{ background: a.colour }} /><b>{a.label}</b> <span className="muted">↔</span>{' '}
+      <span className="chip" style={{ background: b.colour }} /><b>{b.label}</b>
+      <span className={`what${shown && !cell.self ? ` r${shown}` : ''}`}>{what}</span>
+      {cell.conflict && <span className="warn"> · disagrees with another rating</span>}
+    </p>
   );
 }
 
