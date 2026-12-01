@@ -139,6 +139,94 @@ export function stretchBlock<T extends Rect>(b: T, edge: 'n' | 's' | 'e' | 'w', 
   return { ...b, y: round(edge === 'n' ? b.y : top - h), h: round(h), w: round(w) };
 }
 
+/**
+ * The block at a new width (east–west), keeping its area: the depth follows. A placed block keeps its centre; a
+ * block in the tray keeps its north-west corner, so it stays in its row.
+ */
+export function reshapeBlock<T extends Rect & { placed?: boolean }>(b: T, width: number): T {
+  const area = b.w * b.h;
+  const w = Math.min(area / MIN_SIDE, Math.max(MIN_SIDE, width));
+  const h = area / w;
+  if (b.placed) return { ...b, x: round(b.x + (b.w - w) / 2), y: round(b.y + (b.h - h) / 2), w: round(w), h: round(h) };
+  return { ...b, y: round(b.y + b.h - h), w: round(w), h: round(h) };
+}
+
+/** The block at a proportion of long side to short side (1 is square), still running the way it did. */
+export function proportionBlock<T extends Rect & { placed?: boolean }>(b: T, ratio: number): T {
+  const long = Math.sqrt(b.w * b.h * Math.max(1, ratio));
+  return reshapeBlock(b, b.w >= b.h ? long : (b.w * b.h) / long);
+}
+
+/** The block turned through 90°: width and depth swap. */
+export const turnBlock = <T extends Rect & { placed?: boolean }>(b: T): T => reshapeBlock(b, b.h);
+
+// ---- editing a footprint outline ----
+
+const roundPoint = (p: Point): Point => ({ x: round(p.x), y: round(p.y) });
+
+/** The outline with corner i moved to p. */
+export function moveVertex(pts: Point[], i: number, p: Point): Point[] {
+  return pts.map((q, j) => (j === i ? roundPoint(p) : q));
+}
+
+/**
+ * The outline with edge i (corner i to corner i+1) moved by the part of `by` square to it, so the edge stays
+ * parallel and the edges either side get longer or shorter: pulling a façade out or in.
+ */
+export function moveEdge(pts: Point[], i: number, by: Point): Point[] {
+  const j = (i + 1) % pts.length;
+  const a = pts[i], b = pts[j];
+  const len = Math.hypot(b.x - a.x, b.y - a.y);
+  if (len < 1e-9) return pts;
+  const n = { x: -(b.y - a.y) / len, y: (b.x - a.x) / len };
+  const d = by.x * n.x + by.y * n.y;
+  return pts.map((q, k) => (k === i || k === j ? roundPoint({ x: q.x + d * n.x, y: q.y + d * n.y }) : q));
+}
+
+/** The outline with a new corner p on edge i (after corner i). */
+export function insertVertex(pts: Point[], i: number, p: Point): Point[] {
+  return [...pts.slice(0, i + 1), roundPoint(p), ...pts.slice(i + 1)];
+}
+
+/** The outline without corner i; an outline keeps at least three corners. */
+export function removeVertex(pts: Point[], i: number): Point[] {
+  return pts.length > 3 ? pts.filter((_, j) => j !== i) : pts;
+}
+
+/** The outline without corners repeated one after the other (left when a corner is dragged onto its neighbour). */
+export function tidyOutline(pts: Point[]): Point[] {
+  const out = pts.filter((p, i) => { const q = pts[(i + 1) % pts.length]; return Math.hypot(p.x - q.x, p.y - q.y) > 1e-3; });
+  return out.length ? out : pts.slice(0, 1);
+}
+
+/** Two edges of the outline cross (or overlap), so it isn't a usable footprint. */
+export function outlineCrosses(pts: Point[]): boolean {
+  const n = pts.length;
+  const side = (a: Point, b: Point, c: Point) => (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+  const onSeg = (a: Point, b: Point, c: Point) => Math.min(a.x, b.x) - 1e-9 <= c.x && c.x <= Math.max(a.x, b.x) + 1e-9 && Math.min(a.y, b.y) - 1e-9 <= c.y && c.y <= Math.max(a.y, b.y) + 1e-9;
+  const hit = (p1: Point, p2: Point, p3: Point, p4: Point) => {
+    const d1 = side(p3, p4, p1), d2 = side(p3, p4, p2), d3 = side(p1, p2, p3), d4 = side(p1, p2, p4);
+    if (((d1 > 1e-9 && d2 < -1e-9) || (d1 < -1e-9 && d2 > 1e-9)) && ((d3 > 1e-9 && d4 < -1e-9) || (d3 < -1e-9 && d4 > 1e-9))) return true;
+    const z = (v: number) => Math.abs(v) <= 1e-9;
+    return (z(d1) && onSeg(p3, p4, p1)) || (z(d2) && onSeg(p3, p4, p2)) || (z(d3) && onSeg(p1, p2, p3)) || (z(d4) && onSeg(p1, p2, p4));
+  };
+  for (let i = 0; i < n; i++) {
+    for (let j = i + 1; j < n; j++) {
+      if (j === i + 1 || (i === 0 && j === n - 1)) continue; // neighbours share a corner
+      if (hit(pts[i], pts[(i + 1) % n], pts[j], pts[(j + 1) % n])) return true;
+    }
+  }
+  return false;
+}
+
+/** Why an edited outline can't be used, or null when it can. */
+export function outlineProblem(pts: Point[]): string | null {
+  if (pts.length < 3) return 'A footprint needs at least three corners.';
+  if (outlineCrosses(pts)) return 'That would make the footprint cross itself.';
+  if (polygonArea(pts) < 1) return 'That footprint has no area.';
+  return null;
+}
+
 function footprintBounds(option: DesignOption, level: string): Rect | undefined {
   const fp = option.footprints?.[level];
   if (fp?.length) return bounds(fp);
@@ -208,6 +296,16 @@ export function syncBlocks(project: Project, option: DesignOption): DesignOption
   if (!blocks.length) delete next.blocks;
   if (!cores.length) delete next.cores;
   return next;
+}
+
+/**
+ * Lays a level's tray out again from the top, in department order: after a waiting block changes shape, so the
+ * waiting blocks don't overlap.
+ */
+export function repackTray(option: DesignOption, level: string): DesignOption {
+  const blocks = option.blocks ?? [];
+  const needs = new Set(blocks.filter((b) => b.level === level && !b.placed));
+  return needs.size ? { ...option, blocks: packTray(option, level, blocks, needs) } : option;
 }
 
 /** Puts a block back in the tray. */

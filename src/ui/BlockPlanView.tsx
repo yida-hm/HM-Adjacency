@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type Dispatch, type PointerEvent as RPointerEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type Dispatch, type KeyboardEvent as RKeyboardEvent, type PointerEvent as RPointerEvent } from 'react';
 import { ColoursButton } from './ColoursDialog';
 import { endLabel, RATING_LABEL } from '../model/adjacency';
 import {
   addCore, blockLinks, bounds, CORE_REACH, coresForFloorLinks, DEFAULT_GRID, levelFit, polygonArea, rectangle, snapEdges, snapRect,
   snapValue, stretchBlock, suggestedFootprint, unplace, type Rect,
   cornerRadius, roundedArea,
+  insertVertex, moveEdge, moveVertex, outlineProblem, pointInPolygon, proportionBlock, removeVertex, repackTray, reshapeBlock, tidyOutline, turnBlock,
 } from '../model/blockplan';
 import { activeOption, withOption } from '../model/options';
 import { splitDeptKey } from '../model/project';
@@ -16,8 +17,9 @@ import { downloadPng, downloadSvg, FONT, niceMetres, safeName, wrap } from './sv
 
 /**
  * The department block plan (stage 5, Q26, Q27, Q34): one block per department per level, dragged into the
- * footprint, stretched (keeping its area), snapped to the grid and to each other, with adjacency lines. Stair and
- * lift cores are on every level. No auto-arrange.
+ * footprint, stretched or reshaped (keeping its area), snapped to the grid and to each other, with adjacency lines.
+ * The footprint is typed, drawn, or reshaped on the plan by its corners and sides. Stair and lift cores are on
+ * every level. No auto-arrange.
  */
 
 const C = { navy: '#1D3C5E', red: '#C62828', amber: '#E08E0B', desirable: '#4E95CF', avoid: '#8A96A3', ink: '#10263d', sub: '#3c4650' };
@@ -26,19 +28,22 @@ const len = (n: number) => `${(Math.round(n * 10) / 10).toLocaleString('en-GB')}
 
 type View = { k: number; x: number; y: number };
 type Edge = 'n' | 's' | 'e' | 'w';
-type Sel = { block: string } | { core: string } | null;
+type Sel = { block: string } | { core: string } | { footprint: true } | null;
 type Drag =
   | { mode: 'pan'; sx: number; sy: number; v: View; moved: boolean }
   | { mode: 'block'; dept: string; sx: number; sy: number; start: Block; moved: boolean }
   | { mode: 'core'; id: string; sx: number; sy: number; start: Core; moved: boolean }
   | { mode: 'edge'; dept: string; edge: Edge; sx: number; sy: number; start: Block; moved: boolean }
-  | { mode: 'draw'; sx: number; sy: number; moved: boolean };
+  | { mode: 'draw'; sx: number; sy: number; moved: boolean }
+  // the footprint: a corner (`inserted` when it was just added from a side's +), or a side moved square to itself
+  | { mode: 'vertex'; i: number; sx: number; sy: number; start: Point[]; moved: boolean; inserted?: boolean }
+  | { mode: 'side'; i: number; sx: number; sy: number; start: Point[]; moved: boolean };
 
 export function BlockPlanView({ project, dispatch, onError }: { project: Project; dispatch: Dispatch<Action>; onError: (e: unknown) => void }) {
   const option = useActiveOption(project, dispatch);
   const [levelId, setLevelId] = useState<string | null>(null);
   const [sel, setSel] = useState<Sel>(null);
-  const [draft, setDraft] = useState<{ block?: Block; core?: Core } | null>(null);
+  const [draft, setDraft] = useState<{ block?: Block; core?: Core; footprint?: Point[] } | null>(null);
   const [drawing, setDrawing] = useState<Point[] | null>(null);
   const [cursor, setCursor] = useState<Point | null>(null);
   const [view, setView] = useState<View | null>(null);
@@ -47,6 +52,7 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
   const boxRef = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
   const drag = useRef<Drag | null>(null);
+  const lastTap = useRef<{ i: number; t: number } | null>(null); // two clicks on a footprint corner remove it
 
   const level = option?.levels.find((l) => l.id === levelId) ?? option?.levels[0];
   const colour = useMemo(() => new Map(project.departments.map((d) => [d.key, d.colour])), [project.departments]);
@@ -54,6 +60,12 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
 
   const edit = (fn: (o: DesignOption) => DesignOption) =>
     dispatch({ type: 'update', recipe: (p) => { const o = activeOption(p); return o ? withOption(p, fn(o)) : p; } });
+  /** Saves a block. When one waiting in the tray changes shape (or is sent back), the tray is laid out again. */
+  const saveBlock = (nb: Block) => edit((o) => {
+    const old = (o.blocks ?? []).find((b) => b.dept === nb.dept && b.level === nb.level);
+    const next = { ...o, blocks: (o.blocks ?? []).map((b) => (b === old ? nb : b)) };
+    return !nb.placed && old && (old.placed || old.w !== nb.w || old.h !== nb.h) ? repackTray(next, nb.level) : next;
+  });
 
   // A first footprint, sized for the largest level, so there's somewhere to put the blocks.
   useEffect(() => {
@@ -83,7 +95,7 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
   const vRef = useRef<View>({ k: 1, x: 0, y: 0 });
   const blocks = (option?.blocks ?? []).filter((b) => b.level === level?.id).map((b) => (draft?.block && draft.block.dept === b.dept ? draft.block : b));
   const cores = (option?.cores ?? []).map((c) => (draft?.core && draft.core.id === c.id ? draft.core : c));
-  const footprint = level ? option?.footprints?.[level.id] : undefined;
+  const footprint = draft?.footprint ?? (level ? option?.footprints?.[level.id] : undefined);
   const v = view ?? fitView([...(footprint ?? []), ...blocks.flatMap(corners), ...cores.flatMap(corners)], size);
   vRef.current = v;
 
@@ -114,7 +126,8 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
     return { x: (e.clientX - rect.left - v.x) / v.k, y: (v.y - (e.clientY - rect.top)) / v.k };
   };
   const tol = 8 / v.k;
-  const fit = levelFit({ ...option, blocks: blocks.concat((option.blocks ?? []).filter((b) => b.level !== level.id)), cores }, level.id);
+  const footprints = draft?.footprint ? { ...(option.footprints ?? {}), [level.id]: draft.footprint } : option.footprints;
+  const fit = levelFit({ ...option, footprints, blocks: blocks.concat((option.blocks ?? []).filter((b) => b.level !== level.id)), cores }, level.id);
   const links = showLines ? blockLinks(project, { ...option, blocks }, level.id) : [];
   const floorLinks = coresForFloorLinks(project, option);
   const below = option.levels[option.levels.indexOf(level) - 1];
@@ -143,6 +156,25 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
     capture(e);
     drag.current = { mode: 'edge', dept: b.dept, edge, sx: e.clientX, sy: e.clientY, start: b, moved: false };
   }
+  function downVertex(e: RPointerEvent, i: number) {
+    if (e.button !== 0 || !footprint) return;
+    capture(e);
+    drag.current = { mode: 'vertex', i, sx: e.clientX, sy: e.clientY, start: footprint, moved: false };
+  }
+  function downSide(e: RPointerEvent, i: number) {
+    if (e.button !== 0 || !footprint) return;
+    capture(e);
+    drag.current = { mode: 'side', i, sx: e.clientX, sy: e.clientY, start: footprint, moved: false };
+  }
+  /** The + on a side: a new corner in its middle, which can be dragged out straight away. */
+  function downMid(e: RPointerEvent, i: number) {
+    if (e.button !== 0 || !footprint) return;
+    capture(e);
+    const a = footprint[i], b = footprint[(i + 1) % footprint.length];
+    const start = insertVertex(footprint, i, { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+    setDraft({ footprint: start });
+    drag.current = { mode: 'vertex', i: i + 1, sx: e.clientX, sy: e.clientY, start, moved: false, inserted: true };
+  }
   function move(e: RPointerEvent) {
     if (drawing) setCursor(snapPoint(toModel(e)));
     const d = drag.current;
@@ -165,7 +197,30 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
       const { xs, ys } = snapEdges(option!, level!.id, option!.blocks?.find((b) => b.dept === d.dept && b.level === level!.id));
       const to = d.edge === 'e' || d.edge === 'w' ? snapValue(p.x, xs, grid, tol) : snapValue(p.y, ys, grid, tol);
       setDraft({ block: stretchBlock(d.start, d.edge, to) });
+    } else if (d.mode === 'vertex') {
+      // A corner snaps to the grid and lines up with the other corners, so square corners are easy to keep.
+      const p = toModel(e);
+      const others = d.start.filter((_, j) => j !== d.i);
+      const to = { x: snapValue(p.x, others.map((q) => q.x), grid, tol), y: snapValue(p.y, others.map((q) => q.y), grid, tol) };
+      setDraft({ footprint: moveVertex(d.start, d.i, to) });
+    } else if (d.mode === 'side') {
+      const j = (d.i + 1) % d.start.length;
+      const a = d.start[d.i], b = d.start[j];
+      const others = d.start.filter((_, k) => k !== d.i && k !== j);
+      let by = { x: dx, y: dy };
+      if (Math.abs(a.y - b.y) < 1e-6) by = { x: 0, y: snapValue(a.y + dy, others.map((q) => q.y), grid, tol) - a.y };
+      else if (Math.abs(a.x - b.x) < 1e-6) by = { x: snapValue(a.x + dx, others.map((q) => q.x), grid, tol) - a.x, y: 0 };
+      setDraft({ footprint: moveEdge(d.start, d.i, by) });
     }
+  }
+
+  /** Saves an edited footprint for this level, unless it no longer makes a usable outline. */
+  function commitFootprint(pts: Point[]) {
+    const clean = tidyOutline(pts);
+    const problem = outlineProblem(clean);
+    if (problem) { onError(new Error(`${problem} It was put back as it was.`)); return; }
+    const id = level!.id;
+    edit((o) => ({ ...o, footprints: { ...(o.footprints ?? {}), [id]: clean } }));
   }
   function up(e: RPointerEvent) {
     const d = drag.current;
@@ -175,7 +230,26 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
       if (!d.moved && drawing) addOutlinePoint(snapPoint(toModel(e)));
       return;
     }
-    if (d.mode === 'pan') { if (!d.moved) setSel(null); return; }
+    if (d.mode === 'pan') {
+      // A click inside the footprint (not on a block) selects it for editing.
+      if (!d.moved) setSel(footprint && pointInPolygon(toModel(e), footprint) ? { footprint: true } : null);
+      return;
+    }
+    if (d.mode === 'vertex' || d.mode === 'side') {
+      const dr = draft?.footprint;
+      setDraft(null);
+      if (d.moved) { if (dr) commitFootprint(dr); return; }
+      if (d.mode === 'vertex' && d.inserted) { commitFootprint(d.start); return; }
+      if (d.mode === 'vertex') {
+        const now = Date.now(), t = lastTap.current;
+        if (t && t.i === d.i && now - t.t < 450) {
+          lastTap.current = null;
+          if (d.start.length <= 3) onError(new Error('A footprint keeps at least three corners.'));
+          else commitFootprint(removeVertex(d.start, d.i));
+        } else lastTap.current = { i: d.i, t: now };
+      }
+      return;
+    }
     if (!d.moved) {
       setDraft(null);
       setSel(d.mode === 'core' ? { core: d.id } : { block: d.dept });
@@ -184,8 +258,8 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
     const dr = draft;
     setDraft(null);
     if ((d.mode === 'block' || d.mode === 'edge') && dr?.block) {
-      const nb = { ...dr.block, placed: true };
-      edit((o) => ({ ...o, blocks: (o.blocks ?? []).map((b) => (b.dept === nb.dept && b.level === nb.level ? nb : b)) }));
+      // Moving a block puts it on the plan; stretching one leaves it where it was (in the tray, or on the plan).
+      saveBlock(d.mode === 'block' ? { ...dr.block, placed: true } : dr.block);
       setSel({ block: d.dept });
     } else if (d.mode === 'core' && dr?.core) {
       const nc = dr.core;
@@ -225,6 +299,9 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
 
   const selBlock = sel && 'block' in sel ? blocks.find((b) => b.dept === sel.block) : undefined;
   const selCore = sel && 'core' in sel ? cores.find((c) => c.id === sel.core) : undefined;
+  const selFoot = !!(sel && 'footprint' in sel && footprint && !drawing);
+  const startDrawing = () => { setDrawing([]); setSel(null); };
+  const copyFootprint = () => edit((o) => ({ ...o, footprints: Object.fromEntries(o.levels.map((l) => [l.id, (footprint ?? []).map((p) => ({ ...p }))])) }));
   const broken = links.filter((l) => l.status === 'too-far' || l.status === 'too-close');
   const scale = niceMetres(90 / v.k);
   const deptOnLevel = (dept: string) => summary.levels.find((r) => r.level.id === level.id)?.depts.find((d) => d.dept === dept);
@@ -250,8 +327,7 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
         <FootprintCard
           option={option} levelId={level.id} drawing={!!drawing}
           onRect={(w, d, all) => edit((o) => ({ ...o, footprints: { ...(o.footprints ?? {}), ...Object.fromEntries((all ? o.levels.map((l) => l.id) : [level.id]).map((id) => [id, rectangle(w, d)])) } }))}
-          onDraw={() => { setDrawing([]); setSel(null); }}
-          onCopy={() => edit((o) => ({ ...o, footprints: Object.fromEntries(o.levels.map((l) => [l.id, (footprint ?? []).map((p) => ({ ...p }))])) }))}
+          onDraw={startDrawing} onCopy={copyFootprint} onEdit={() => setSel({ footprint: true })}
         />
         <div className="card">
           <h3>Cores</h3>
@@ -301,8 +377,9 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
         </div>
         <SelectedCard
           block={selBlock} core={selCore} level={level.name} colour={colour} planRadius={option.cornerRadius ?? 0}
+          footprint={selFoot ? footprint : undefined} levels={option.levels.length} onRedraw={startDrawing} onCopyFootprint={copyFootprint}
           voidArea={selBlock ? (deptOnLevel(selBlock.dept)?.void ?? 0) * summary.spread : 0}
-          onBlock={(b) => edit((o) => ({ ...o, blocks: (o.blocks ?? []).map((x) => (x.dept === b.dept && x.level === b.level ? b : x)) }))}
+          onBlock={saveBlock}
           onCore={(c) => edit((o) => ({ ...o, cores: (o.cores ?? []).map((x) => (x.id === c.id ? c : x)) }))}
           onDeleteCore={(id) => { setSel(null); edit((o) => ({ ...o, cores: (o.cores ?? []).filter((x) => x.id !== id) })); }}
         />
@@ -374,17 +451,19 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
                   stroke={st.colour} strokeWidth={st.width} strokeDasharray={st.dash} strokeLinecap="round" opacity={0.85} pointerEvents="none" />
               );
             })}
-            {selBlock?.placed && (['n', 's', 'e', 'w'] as Edge[]).map((edge) => {
+            {/* In the tray, only the east and south handles: the block keeps its place in the row. */}
+            {selBlock && ((selBlock.placed ? ['n', 's', 'e', 'w'] : ['e', 's']) as Edge[]).map((edge) => {
               const b = selBlock;
               const cx = edge === 'e' ? b.x + b.w : edge === 'w' ? b.x : b.x + b.w / 2;
               const cy = edge === 'n' ? b.y + b.h : edge === 's' ? b.y : b.y + b.h / 2;
               return (
                 <rect key={edge} data-ui x={X(cx) - 5} y={Y(cy) - 5} width={10} height={10} rx={2} fill="#fff" stroke={C.navy} strokeWidth={1.5}
                   style={{ cursor: edge === 'e' || edge === 'w' ? 'ew-resize' : 'ns-resize' }} onPointerDown={(e) => downEdge(e, b, edge)}>
-                  <title>Drag to stretch; the area stays the same</title>
+                  <title>Drag to change its shape; the area stays the same</title>
                 </rect>
               );
             })}
+            {selFoot && footprint && <FootprintHandles pts={footprint} X={X} Y={Y} k={v.k} onCorner={downVertex} onSide={downSide} onAdd={downMid} />}
             {drawing && (
               <g data-ui pointerEvents="none">
                 <polyline points={[...drawing, ...(cursor ? [cursor] : [])].map((p) => `${X(p.x)},${Y(p.y)}`).join(' ')} fill="none" stroke={C.navy} strokeWidth={2} strokeDasharray="6 4" />
@@ -486,9 +565,47 @@ function CoreShape({ c, X, Y, k, sel, onDown }: { c: Core; X: (x: number) => num
   );
 }
 
-function FootprintCard({ option, levelId, drawing, onRect, onDraw, onCopy }: {
+/** The selected footprint's corners and sides, to drag, with a + on each side to add a corner. Not in downloads. */
+function FootprintHandles({ pts, X, Y, k, onCorner, onSide, onAdd }: {
+  pts: Point[]; X: (x: number) => number; Y: (y: number) => number; k: number;
+  onCorner: (e: RPointerEvent, i: number) => void; onSide: (e: RPointerEvent, i: number) => void; onAdd: (e: RPointerEvent, i: number) => void;
+}) {
+  const sides = pts.map((a, i) => ({ a, b: pts[(i + 1) % pts.length], i }));
+  return (
+    <g data-ui>
+      <polygon points={pts.map((p) => `${X(p.x)},${Y(p.y)}`).join(' ')} fill="none" stroke={C.navy} strokeWidth={2.5} pointerEvents="none" />
+      {sides.map(({ a, b, i }) => {
+        const cursor = Math.abs(a.y - b.y) < 1e-6 ? 'ns-resize' : Math.abs(a.x - b.x) < 1e-6 ? 'ew-resize' : 'move';
+        return (
+          <line key={`s${i}`} x1={X(a.x)} y1={Y(a.y)} x2={X(b.x)} y2={Y(b.y)} stroke="transparent" strokeWidth={12} style={{ cursor }} onPointerDown={(e) => onSide(e, i)}>
+            <title>Drag to move this side in or out</title>
+          </line>
+        );
+      })}
+      {sides.map(({ a, b, i }) => {
+        if (Math.hypot(b.x - a.x, b.y - a.y) * k < 44) return null;
+        const cx = X((a.x + b.x) / 2), cy = Y((a.y + b.y) / 2);
+        return (
+          <g key={`m${i}`} style={{ cursor: 'copy' }} onPointerDown={(e) => onAdd(e, i)}>
+            <circle cx={cx} cy={cy} r={6.5} fill="#fff" stroke={C.navy} strokeWidth={1.2} />
+            <path d={`M${cx - 3.5},${cy}H${cx + 3.5}M${cx},${cy - 3.5}V${cy + 3.5}`} stroke={C.navy} strokeWidth={1.5} />
+            <title>Click to add a corner here, or drag to pull one out</title>
+          </g>
+        );
+      })}
+      {pts.map((p, i) => (
+        <rect key={`v${i}`} x={X(p.x) - 5.5} y={Y(p.y) - 5.5} width={11} height={11} fill="#fff" stroke={C.navy} strokeWidth={1.8}
+          style={{ cursor: 'move' }} onPointerDown={(e) => onCorner(e, i)}>
+          <title>Drag to move this corner; double-click to remove it</title>
+        </rect>
+      ))}
+    </g>
+  );
+}
+
+function FootprintCard({ option, levelId, drawing, onRect, onDraw, onCopy, onEdit }: {
   option: DesignOption; levelId: string; drawing: boolean;
-  onRect: (w: number, d: number, all: boolean) => void; onDraw: () => void; onCopy: () => void;
+  onRect: (w: number, d: number, all: boolean) => void; onDraw: () => void; onCopy: () => void; onEdit: () => void;
 }) {
   const fp = option.footprints?.[levelId];
   const b = fp ? bounds(fp) : undefined;
@@ -511,18 +628,43 @@ function FootprintCard({ option, levelId, drawing, onRect, onDraw, onCopy }: {
         <button className="btn small" disabled={!ok} onClick={() => onRect(wn, dn, true)}>All levels</button>
       </div>
       <div className="acts">
-        <button className="btn small" onClick={onDraw} disabled={drawing}>Draw an outline</button>
+        <button className="btn small" onClick={onEdit} disabled={!fp || drawing}>Reshape on the plan</button>
+        <button className="btn small" onClick={onDraw} disabled={drawing}>Draw a new outline</button>
         <button className="btn small quiet" onClick={onCopy} disabled={!fp || option.levels.length < 2}>Copy to every level</button>
       </div>
-      <p className="small-note">A rectangle typed in, or an outline drawn corner by corner. Importing a site outline comes later (Q27).</p>
+      <p className="small-note">A rectangle typed in, or an outline drawn corner by corner. To reshape it, click the footprint on
+        the plan and drag its corners and sides. Importing a site outline comes later (Q27).</p>
     </div>
   );
 }
 
-function SelectedCard({ block, core, level, colour, planRadius, voidArea, onBlock, onCore, onDeleteCore }: {
-  block?: Block; core?: Core; level: string; colour: Map<string, string>; planRadius: number; voidArea: number;
-  onBlock: (b: Block) => void; onCore: (c: Core) => void; onDeleteCore: (id: string) => void;
+function SelectedCard({ block, core, footprint, level, levels, colour, planRadius, voidArea, onBlock, onCore, onDeleteCore, onRedraw, onCopyFootprint }: {
+  block?: Block; core?: Core; footprint?: Point[]; level: string; levels: number; colour: Map<string, string>; planRadius: number; voidArea: number;
+  onBlock: (b: Block) => void; onCore: (c: Core) => void; onDeleteCore: (id: string) => void; onRedraw: () => void; onCopyFootprint: () => void;
 }) {
+  if (footprint) {
+    const b = bounds(footprint);
+    return (
+      <div className="card">
+        <h3>Selected</h3>
+        <div className="pick-title"><b>Footprint</b></div>
+        <div className="stat"><span>On {level}</span><b>{m2(polygonArea(footprint))}</b></div>
+        <div className="stat"><span>Overall</span><b>{len(b.w)} × {len(b.h)}</b></div>
+        <div className="stat"><span>Corners</span><b>{footprint.length}</b></div>
+        <ul className="entries">
+          <li>Drag a <b>corner</b> to move it.</li>
+          <li>Drag a <b>side</b> to move it in or out; the sides next to it stretch.</li>
+          <li>Click <b>+</b> on a side to add a corner there, or drag the + to pull one out.</li>
+          <li>Double-click a corner to remove it.</li>
+        </ul>
+        <p className="small-note">Corners snap to the grid and line up with the other corners. Changes are for {level} only.</p>
+        <div className="acts">
+          <button className="btn small" onClick={onRedraw}>Draw a new outline</button>
+          <button className="btn small quiet" onClick={onCopyFootprint} disabled={levels < 2}>Copy to every level</button>
+        </div>
+      </div>
+    );
+  }
   if (block) {
     const area = block.w * block.h;
     return (
@@ -531,7 +673,7 @@ function SelectedCard({ block, core, level, colour, planRadius, voidArea, onBloc
         <div className="pick-title"><span className="chip" style={{ background: colour.get(block.dept) }} /><b>{splitDeptKey(block.dept)[1]}</b></div>
         <div className="stat"><span>On {level}</span><b>{m2(area)}</b></div>
         {voidArea > 0 && <div className="stat"><span>of which void</span><b>{m2(voidArea)}</b></div>}
-        <div className="stat"><span>Size</span><b>{len(block.w)} × {len(block.h)}</b></div>
+        <BlockShape block={block} onBlock={onBlock} />
         <label className="stat radius-row"><span>Corner radius</span>
           <span><input className="radius" type="number" min={0} step={0.5} value={block.radius ?? ''} placeholder={String(planRadius)} aria-label="Corner radius for this block, m"
             onChange={(e) => { const t = e.target.value.trim(); const n = { ...block }; if (t === '') delete n.radius; else n.radius = Math.max(0, Number(t) || 0); onBlock(n); }} /> m</span>
@@ -540,11 +682,11 @@ function SelectedCard({ block, core, level, colour, planRadius, voidArea, onBloc
           const r = cornerRadius({ cornerRadius: planRadius }, block);
           return r > 0 ? <p className="small-note" style={{ marginTop: 2 }}>Drawn {m2(roundedArea(block.w, block.h, r))} with rounded corners; areas count the full rectangle.{block.radius === undefined ? ' Same radius as the plan (Corners); type one to change just this block.' : ''}</p> : null;
         })()}
-        <div className="acts">
-          <button className="btn small" onClick={() => { const s = Math.sqrt(area); onBlock({ ...block, x: block.x + (block.w - s) / 2, y: block.y + (block.h - s) / 2, w: s, h: s }); }}>Make it square</button>
-          {block.placed && <button className="btn small quiet" onClick={() => onBlock(unplace(block))}>Back to the tray</button>}
-        </div>
-        <p className="small-note">Drag the handles to stretch it; the area stays {m2(area)}. Its area follows the stacking and the net-to-gross factor.</p>
+        {block.placed && <div className="acts"><button className="btn small quiet" onClick={() => onBlock(unplace(block))}>Back to the tray</button></div>}
+        <p className="small-note">
+          {block.placed ? 'Drag the handles' : 'Drag the east or south handle'} to change its shape, or type a width or depth;
+          the area stays {m2(area)}. Its area follows the stacking and the net-to-gross factor.
+        </p>
       </div>
     );
   }
@@ -567,6 +709,45 @@ function SelectedCard({ block, core, level, colour, planRadius, voidArea, onBloc
     );
   }
   return <div className="card"><h3>Selected</h3><p className="small-note" style={{ margin: 0 }}>Click a block or a core. Drag blocks from the tray into the footprint; they snap to the grid and to each other.</p></div>;
+}
+
+/** Long side to short side. */
+const PROPORTIONS: [string, number][] = [['1:1', 1], ['4:3', 4 / 3], ['3:2', 1.5], ['2:1', 2], ['3:1', 3]];
+const dims = (n: number) => String(Math.round(n * 10) / 10);
+
+/** A block's width and depth, typed (the other follows, keeping the area), proportions and a quarter turn. */
+function BlockShape({ block, onBlock }: { block: Block; onBlock: (b: Block) => void }) {
+  const [w, setW] = useState(dims(block.w));
+  const [d, setD] = useState(dims(block.h));
+  useEffect(() => { setW(dims(block.w)); setD(dims(block.h)); }, [block.dept, block.w, block.h]);
+  const area = block.w * block.h;
+  const ratio = Math.max(block.w, block.h) / Math.min(block.w, block.h);
+  const commitW = () => { const n = Number(w); if (n > 0 && Math.abs(n - block.w) > 0.01) onBlock(reshapeBlock(block, n)); else setW(dims(block.w)); };
+  const commitD = () => { const n = Number(d); if (n > 0 && Math.abs(n - block.h) > 0.01) onBlock(reshapeBlock(block, area / n)); else setD(dims(block.h)); };
+  const onEnter = (commit: () => void) => (e: RKeyboardEvent) => { if (e.key === 'Enter') commit(); };
+  return (
+    <>
+      <div className="stat shape-row"><span title="Width east–west × depth north–south">Size</span>
+        <span>
+          <input type="number" min={1} step={0.5} value={w} aria-label="Width, east–west, m" title="East–west. The depth follows, keeping the area."
+            onChange={(e) => setW(e.target.value)} onBlur={commitW} onKeyDown={onEnter(commitW)} />
+          {' × '}
+          <input type="number" min={1} step={0.5} value={d} aria-label="Depth, north–south, m" title="North–south. The width follows, keeping the area."
+            onChange={(e) => setD(e.target.value)} onBlur={commitD} onKeyDown={onEnter(commitD)} /> m
+        </span>
+      </div>
+      <div className="stat"><span>Proportion</span><b>1 : {(Math.round(ratio * 100) / 100).toLocaleString('en-GB')}</b></div>
+      <div className="shape-acts">
+        <div className="seg small" role="group" aria-label="Proportion, long side to short side">
+          {PROPORTIONS.map(([label, r]) => (
+            <button key={label} className={Math.abs(ratio - r) / r < 0.02 ? 'on' : ''} onClick={() => onBlock(proportionBlock(block, r))}
+              title={r === 1 ? 'Square' : `Long side ${label.replace(':', ' to ')} short side, running the way it does now`}>{label}</button>
+          ))}
+        </div>
+        <button className="btn small" onClick={() => onBlock(turnBlock(block))} disabled={ratio < 1.01} title="Swap the width and depth">Turn 90°</button>
+      </div>
+    </>
+  );
 }
 
 function lineStyle(rating: Rating, status: string): { colour: string; width: number; dash?: string } {

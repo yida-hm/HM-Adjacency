@@ -172,15 +172,24 @@ python -I tools/extract_dfe_models.py <Schedule_of_Spaces.xlsx> src/data/dfeMode
 - **Blocks** (Q26): one per department per level, its area that department's rooms (and voids) on that level
   grossed up. They follow the stacking: when the area changes a block keeps its proportions and centre.
 - **Tray**: blocks not yet placed wait east of the footprint and are drawn faint; drag them in. *Back to the tray*
-  takes one out again.
+  takes one out again. When a waiting block changes shape, the tray is laid out again so none overlap.
 - **Moving and stretching** (Q27): drag to move; the four edge handles stretch a block keeping its area. Edges snap
   to other blocks, cores and footprint corners within 8 pixels, otherwise to the grid (0.5 m by default). No
   auto-arrange.
+- **Shape**: a block's proportions can be changed before it's placed too. In the tray it has east and south handles
+  (its north-west corner stays put). The Selected card takes a typed width or depth (the other follows, keeping the
+  area), has proportion buttons (1:1, 4:3, 3:2, 2:1, 3:1, long side to short, the way the block runs now) and
+  *Turn 90°*. A placed block reshapes about its centre.
 - **Rounded corners**: *Corners* (toolbar) sets a radius for every block of the option; a block's own radius (Selected
   card) overrides it. Drawn in the plan, the axon and downloads; areas, fit and rules still use the full rectangle,
   and the Revit button makes rectangles.
 - **Footprint** (Q27): a rectangle typed in, or an outline drawn corner by corner, per level or copied to every
   level. A first footprint is sized for the largest level. Site outline import is for later.
+- **Reshaping the footprint**: click it (or *Reshape on the plan*) to show its corners. Drag a corner to move it;
+  drag a side to move it in or out square to itself (the sides next to it stretch); click the + on a side to add a
+  corner there, or drag the + to pull one out; double-click a corner to remove it. Corners snap to the grid and line
+  up with the other corners, so an L or a notch keeps square corners. An outline that would cross itself, or lose its
+  area, is put back. Changes are for the level shown; *Copy to every level* repeats it.
 - **Cores** (Q34): stairs (6.6 × 3.0 m) and lifts (2.5 × 2.5 m), the same on every level, counted in gross. The
   level's fit is footprint against blocks + cores.
 - **Checks**: blocks outside the footprint or overlapping; adjacency lines and the bubble rules between placed

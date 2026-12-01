@@ -3,6 +3,8 @@ import { deptRef, setRating } from './adjacency';
 import {
   addCore, blockLinks, cornerRadius, coresForFloorLinks, levelFit, pointInPolygon, polygonArea, rectangle, rectInPolygon, roundedArea,
   roundedOutline, snapRect, stretchBlock, suggestedFootprint, syncBlocks,
+  insertVertex, moveEdge, moveVertex, outlineCrosses, outlineProblem, overlapArea, proportionBlock, removeVertex, repackTray, reshapeBlock,
+  tidyOutline, turnBlock,
 } from './blockplan';
 import { parseProject, serializeProject } from '../io/projectFile';
 import { createOption, normaliseOption } from './options';
@@ -187,5 +189,98 @@ describe('rounded corners', () => {
     expect(back.cornerRadius).toBe(1.5);
     expect(back.blocks![0].radius).toBe(4);
     expect(back.blocks![1].radius).toBeUndefined();
+  });
+});
+
+describe('changing a block’s proportions', () => {
+  const placed: Block = { dept: 'X', level: 'L1', x: 0, y: 0, w: 10, h: 10, placed: true };
+  const waiting: Block = { dept: 'X', level: 'L1', x: 100, y: 50, w: 10, h: 10 };
+
+  it('takes a typed width and lets the depth follow, keeping the area', () => {
+    const b = reshapeBlock(placed, 20);
+    expect(b).toMatchObject({ w: 20, h: 5, x: -5, y: 2.5 }); // about its centre
+    expect(b.w * b.h).toBeCloseTo(100);
+    expect(reshapeBlock(placed, 0.5).w).toBe(2); // no thinner than 2 m
+  });
+
+  it('keeps a block in the tray at its north-west corner, so it stays in its row', () => {
+    const b = reshapeBlock(waiting, 20);
+    expect(b).toMatchObject({ x: 100, w: 20, h: 5, y: 55 });
+    expect(b.y + b.h).toBe(waiting.y + waiting.h);
+    expect(b.placed).toBeUndefined();
+  });
+
+  it('sets a proportion the way the block runs, and turns it through 90°', () => {
+    const wide = proportionBlock(placed, 2);
+    expect(wide.w / wide.h).toBeCloseTo(2, 2);
+    expect(wide.w * wide.h).toBeCloseTo(100, 1);
+    const deep = proportionBlock({ ...placed, w: 5, h: 20 }, 3);
+    expect(deep.h / deep.w).toBeCloseTo(3, 2);
+    expect(turnBlock(wide)).toMatchObject({ w: wide.h, h: wide.w });
+    expect(proportionBlock(wide, 1).w).toBeCloseTo(10, 2);
+  });
+
+  it('keeps its proportions when the stacking changes its area', () => {
+    const p = school();
+    const o = normaliseOption(p, { ...createOption(p), footprints: { L1: rectangle(30, 20) } });
+    const wide = reshapeBlock(block(o, 'Kitchen'), 30);
+    const reshaped = { ...o, blocks: o.blocks!.map((x) => (x.dept === 'Kitchen' ? wide : x)) };
+    expect(block(syncBlocks(p, reshaped), 'Kitchen')).toMatchObject({ w: wide.w, h: wide.h }); // same area: kept as it is
+    const k = block(normaliseOption({ ...p, grossing: { factor: 3 } }, reshaped), 'Kitchen');
+    expect(k.w * k.h).toBeCloseTo(300, 0);
+    expect(k.w / k.h).toBeCloseTo(wide.w / wide.h, 2); // twice the area, same proportion
+  });
+});
+
+describe('reshaping a footprint', () => {
+  const sq = rectangle(20, 10); // (0,0) (20,0) (20,10) (0,10)
+
+  it('moves a corner', () => {
+    expect(moveVertex(sq, 2, { x: 25, y: 10 })[2]).toEqual({ x: 25, y: 10 });
+  });
+
+  it('moves a side square to itself, so the sides either side stretch and stay square', () => {
+    const out = moveEdge(sq, 1, { x: 5, y: 3 }); // the east side, pulled out by 5 m; the 3 m along it is ignored
+    expect(out).toEqual([{ x: 0, y: 0 }, { x: 25, y: 0 }, { x: 25, y: 10 }, { x: 0, y: 10 }]);
+    expect(polygonArea(out)).toBe(250);
+    expect(moveEdge(sq, 2, { x: 0, y: -4 })[3]).toEqual({ x: 0, y: 6 }); // the north side, pulled in
+  });
+
+  it('adds a corner on a side and removes one, keeping at least three', () => {
+    const more = insertVertex(sq, 0, { x: 10, y: 0 });
+    expect(more).toHaveLength(5);
+    expect(more[1]).toEqual({ x: 10, y: 0 });
+    expect(polygonArea(more)).toBe(200);
+    // An L from the rectangle: a corner added on the east side and one on the north, then the north-east corner moved in.
+    let l = insertVertex(sq, 1, { x: 20, y: 5 });
+    l = insertVertex(l, 3, { x: 10, y: 10 });
+    l = moveVertex(l, 3, { x: 10, y: 5 });
+    expect(l).toEqual([{ x: 0, y: 0 }, { x: 20, y: 0 }, { x: 20, y: 5 }, { x: 10, y: 5 }, { x: 10, y: 10 }, { x: 0, y: 10 }]);
+    expect(polygonArea(l)).toBe(150);
+    expect(outlineProblem(l)).toBeNull();
+    expect(removeVertex(sq, 1)).toHaveLength(3);
+    expect(removeVertex(removeVertex(sq, 1), 0)).toHaveLength(3);
+  });
+
+  it('drops a corner dragged onto its neighbour, and refuses an outline that crosses itself', () => {
+    expect(tidyOutline(moveVertex(sq, 1, { x: 0, y: 0 }))).toHaveLength(3);
+    expect(outlineProblem(sq)).toBeNull();
+    expect(outlineProblem(L)).toBeNull();
+    expect(outlineCrosses([{ x: 0, y: 0 }, { x: 10, y: 10 }, { x: 10, y: 0 }, { x: 0, y: 10 }])).toBe(true); // a bow tie
+    expect(outlineProblem(moveVertex(sq, 2, { x: 10, y: -5 }))).toMatch(/cross itself/);
+    expect(outlineProblem([{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 20, y: 0 }])).toMatch(/no area/);
+  });
+});
+
+describe('the tray after a waiting block changes shape', () => {
+  it('is laid out again so no waiting blocks overlap', () => {
+    const p = school();
+    const o = normaliseOption(p, { ...createOption(p), footprints: { L1: rectangle(30, 20) } });
+    const tall = turnBlock(reshapeBlock(block(o, 'Hall'), 40)); // 450 m² as 11.25 wide × 40 deep
+    const next = repackTray({ ...o, blocks: o.blocks!.map((b) => (b.dept === 'Hall' ? tall : b)) }, 'L1');
+    const waiting = next.blocks!.filter((b) => b.level === 'L1' && !b.placed);
+    for (let i = 0; i < waiting.length; i++) for (let j = i + 1; j < waiting.length; j++) expect(overlapArea(waiting[i], waiting[j])).toBe(0);
+    expect(block(next, 'Hall')).toMatchObject({ w: tall.w, h: tall.h });
+    for (const b of waiting) expect(b.x).toBeGreaterThanOrEqual(38); // still east of the footprint
   });
 });

@@ -520,3 +520,10 @@ input.radius { width: 56px; border: 1px solid var(--hair); border-radius: 6px; p
 svg.matrix.example { margin: 6px 0 4px; }
 .matrix.example .callout { font-size: 13px; font-weight: 600; fill: var(--avoid-ink); }
 .matrix.example .follow line { stroke: var(--avoid-ink); stroke-width: 2; stroke-dasharray: 5 3; }
+
+/* ---- block shape and footprint editing ---- */
+.shape-row { align-items: center; }
+.shape-row input { width: 58px; border: 1px solid var(--hair); border-radius: 6px; padding: 2px 4px; text-align: right; font-variant-numeric: tabular-nums; }
+.shape-acts { display: flex; align-items: center; gap: 6px; margin: 4px 0 2px; }
+.shape-acts .seg { flex: 1; margin: 0; }
+.shape-acts .seg button { padding: 4px 2px; font-variant-numeric: tabular-nums; }
