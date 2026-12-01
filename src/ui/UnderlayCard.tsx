@@ -12,9 +12,11 @@ const UNITS: [string, number][] = [['mm', 0.001], ['cm', 0.01], ['m', 1], ['inch
  * The block plan's Underlay card: bring in a DXF, PDF or picture to trace over, and set how it's shown on this level
  * (opacity, snapping, over or under the blocks), its scale (units, 1:n, or two points), turn and place, and layers.
  */
-export function UnderlayCard({ project, dispatch, level, target, calibrating, onCalibrate, onError }: {
+export function UnderlayCard({ project, dispatch, level, target, calibrating, onCalibrate, onError, focus }: {
   project: Project; dispatch: Dispatch<Action>; level: { id: string; name: string }; target: Point;
   calibrating: string | null; onCalibrate: (id: string | null) => void; onError: (e: unknown) => void;
+  /** Just this underlay (picked on the plan), without bringing another in. */
+  focus?: string;
 }) {
   const all = project.underlays ?? [];
   const here = all.filter((u) => u.levels.includes(level.id));
@@ -22,7 +24,7 @@ export function UnderlayCard({ project, dispatch, level, target, calibrating, on
   const [busy, setBusy] = useState(false);
   /** What was found out bringing the last drawing in (the scale read off a PDF's title block, say). */
   const [note, setNote] = useState<{ id: string; text: string } | null>(null);
-  const u = all.find((x) => x.id === pick && x.levels.includes(level.id)) ?? here[0];
+  const u = all.find((x) => x.id === (focus ?? pick) && x.levels.includes(level.id)) ?? (focus ? undefined : here[0]);
 
   const save = (id: string, fn: (u: Underlay) => Underlay) =>
     dispatch({ type: 'update', recipe: (p) => ({ ...p, underlays: (p.underlays ?? []).map((x) => (x.id === id ? fn(x) : x)) }) });
@@ -52,7 +54,8 @@ export function UnderlayCard({ project, dispatch, level, target, calibrating, on
 
   return (
     <div className="card">
-      <h3>Underlay</h3>
+      <h3>{focus ? 'Selected underlay' : 'Underlay'}</h3>
+      {!focus && <>
       <div className="acts" style={{ marginTop: 0 }}>
         <button className="btn small" onClick={bringIn} disabled={busy}>{busy ? 'Reading…' : 'Bring in a drawing…'}</button>
       </div>
@@ -70,6 +73,7 @@ export function UnderlayCard({ project, dispatch, level, target, calibrating, on
           {here.map((x) => <button key={x.id} className={x.id === u?.id ? 'on' : ''} onClick={() => setPick(x.id)} title={x.name}>{x.name.length > 16 ? `${x.name.slice(0, 15)}…` : x.name}</button>)}
         </div>
       )}
+      </>}
       {u && (
         <>
           <div className="pick-title" style={{ marginTop: 6 }}><b title={u.name}>{u.name}</b></div>
@@ -128,7 +132,7 @@ export function UnderlayCard({ project, dispatch, level, target, calibrating, on
               if (window.confirm(`Remove the underlay "${u.name}" from the project (every level)?`)) dispatch({ type: 'update', recipe: (p) => ({ ...p, underlays: (p.underlays ?? []).filter((x) => x.id !== u.id) }) });
             }}>Remove</button>
           </div>
-          <p className="small-note">Saved with the project file. Not in the SVG and PNG downloads.</p>
+          <p className="small-note">{focus ? 'Click the same place on the plan again to pick what\'s under it. ' : 'Click it on the plan to edit it in the panel there. '}Saved with the project file. Not in the SVG and PNG downloads.</p>
         </>
       )}
     </div>

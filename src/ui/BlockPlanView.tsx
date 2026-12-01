@@ -20,7 +20,8 @@ import type { Action } from '../state/store';
 import { OptionBar, useActiveOption } from './OptionBar';
 import { FootprintStyleRows } from './StyleMenu';
 import { UnderlayCard } from './UnderlayCard';
-import { calibrate, linesPath, planTransform, snapLines } from '../model/underlay';
+import { calibrate, fromPlan, linesPath, planTransform, snapLines, toPlan } from '../model/underlay';
+import { linesBounds } from '../io/dxf';
 import { filletOutline, footprintStyle } from '../model/styles';
 import { downloadPng, downloadSvg, FONT, niceMetres, safeName, wrap } from './svgExport';
 
@@ -38,7 +39,7 @@ const len = (n: number) => `${(Math.round(n * 10) / 10).toLocaleString('en-GB')}
 type View = { k: number; x: number; y: number };
 type Edge = 'n' | 's' | 'e' | 'w';
 /** `rooms`: several rooms selected (shift-click), to move and change together. */
-type Sel = { block: string } | { core: string } | { footprint: true } | { room: string } | { rooms: string[] } | null;
+type Sel = { block: string } | { core: string } | { footprint: true } | { room: string } | { rooms: string[] } | { underlay: string } | null;
 type Drag =
   | { mode: 'pan'; sx: number; sy: number; v: View; moved: boolean }
   | { mode: 'block'; dept: string; sx: number; sy: number; start: Block; moved: boolean }
@@ -82,6 +83,9 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
   const summary = useMemo(() => (option ? summarise(project, option) : undefined), [project, option]);
   // An underlay's lines as one path, built when its lines or layers change (moving it only changes a transform).
   const underlayPaths = useMemo(() => new Map((project.underlays ?? []).filter((u) => u.kind === 'dxf').map((u) => [u.id, linesPath(u)])), [project.underlays]);
+  /** Each underlay's extent in its own units (a DXF's lines, a picture's pixels), to click on it and outline it. */
+  const underlayBoxes = useMemo(() => new Map((project.underlays ?? []).map((u) => [u.id,
+    u.kind === 'image' ? { x: 0, y: 0, w: u.px?.[0] ?? 0, h: u.px?.[1] ?? 0 } : linesBounds(u.lines ?? [])])), [project.underlays]);
   const underlaySnaps = useMemo(() => {
     const on = (project.underlays ?? []).filter((u) => u.snap && u.kind === 'dxf' && level && u.levels.includes(level.id));
     if (!on.length) return undefined;
@@ -318,6 +322,22 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
     }
   }
 
+  /**
+   * What a click on an empty part of the plan picks: the footprint and any underlays under the point. Clicking the
+   * same place again picks the next one down (the underlay under the footprint, say), as in CAD.
+   */
+  function clickPlan(p: Point) {
+    const under = (project.underlays ?? []).filter((u) => u.levels.includes(level!.id)).reverse()
+      .filter((u) => { const b = underlayBoxes.get(u.id); const q = fromPlan(u, p); return !!b && q.x >= b.x && q.x <= b.x + b.w && q.y >= b.y && q.y <= b.y + b.h; });
+    const list: Sel[] = [
+      ...under.filter((u) => u.onTop).map((u) => ({ underlay: u.id })),
+      ...(footprint && pointInPolygon(p, footprint) ? [{ footprint: true as const }] : []),
+      ...under.filter((u) => !u.onTop).map((u) => ({ underlay: u.id })),
+    ];
+    const key = (s: Sel) => (s && 'underlay' in s ? `u:${s.underlay}` : s && 'footprint' in s ? 'fp' : '');
+    const i = list.findIndex((s) => key(s) === key(sel));
+    setSel(list.length ? list[(i + 1) % list.length] : null);
+  }
   /** A click while setting an underlay's scale: two points (snapped to its line ends), then the distance between them. */
   function calibrationClick(p0: Point) {
     if (!calib) return;
@@ -371,7 +391,7 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
     if (d.mode === 'pan') {
       if (!d.moved && calib) { calibrationClick(toModel(e)); return; }
       // A click inside the footprint (not on a block) selects it for editing.
-      if (!d.moved) setSel(footprint && pointInPolygon(toModel(e), footprint) ? { footprint: true } : null);
+      if (!d.moved) clickPlan(toModel(e));
       return;
     }
     if (d.mode === 'vertex' || d.mode === 'side') {
@@ -392,7 +412,7 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
     if (!d.moved && (d.mode === 'room' || d.mode === 'rooms') && (e.shiftKey || e.ctrlKey || e.metaKey)) { setDraft(null); toggleRoom(d.key); return; }
     if (!d.moved) {
       setDraft(null);
-      setSel(d.mode === 'rooms' ? { room: d.key } : d.mode === 'core' ? { core: d.id } : d.mode === 'room' || d.mode === 'roomEdge' ? { room: d.key } : d.mode === 'underlay' ? null : { block: d.dept });
+      setSel(d.mode === 'rooms' ? { room: d.key } : d.mode === 'core' ? { core: d.id } : d.mode === 'room' || d.mode === 'roomEdge' ? { room: d.key } : d.mode === 'underlay' ? { underlay: d.id } : { block: d.dept });
       return;
     }
     const dr = draft;
@@ -481,6 +501,8 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
   })();
   const offSchedule = roomsOffSchedule(project, drafted, level.id);
   const selFoot = !!(sel && 'footprint' in sel && footprint && !drawing);
+  const selUnderlay = sel && 'underlay' in sel ? (project.underlays ?? []).find((u) => u.id === sel.underlay && u.levels.includes(level.id)) : undefined;
+  const hasSelection = !drawing && (pickedRooms.length > 0 || !!selBlock || !!selCore || selFoot || !!selUnderlay);
   const startDrawing = () => { setDrawing([]); setSel(null); };
   /**
    * The underlays shown on this level, under the blocks or (`top`) over them. Drawn in plan metres through the
@@ -594,28 +616,10 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
             </>
           )}
         </div>
-        {pickedRooms.length > 0 ? (
-          <RoomsCard rooms={pickedRooms} level={level.name} colour={colour} onRooms={saveRooms} select={selectMore}
-            onSelect={(keys) => setSel(keys.length === 1 ? { room: keys[0] } : { rooms: keys })}
-            onCloseRooms={(dept) => { setSel({ block: dept }); edit((o) => closeRooms(project, o, level.id, dept)); }} />
-        ) : (
-        <SelectedCard
-          block={selBlock} core={selCore} level={level.name} colour={colour} planRadius={option.cornerRadius ?? 0}
-          footprint={selFoot ? footprint : undefined} levels={option.levels.length} onRedraw={startDrawing} onCopyFootprint={copyFootprint}
-          voidArea={selBlock ? (deptOnLevel(selBlock.dept)?.void ?? 0) * summary.spread : 0}
-          storeys={selBlock ? { now: blockStoreys(option, selBlock, deptOnLevel(selBlock.dept), option.levels.indexOf(level)), auto: blockStoreys(option, {}, deptOnLevel(selBlock.dept), option.levels.indexOf(level)), max: option.levels.length - option.levels.indexOf(level), voidOnly: isVoidOnly(deptOnLevel(selBlock.dept)) } : undefined}
-          floorHeight={floorHeight}
-          onBlock={saveBlock}
-          onRadiusEverywhere={(r) => edit(({ cornerRadius: _c, ...o }) => ({ ...o, ...(r > 0 ? { cornerRadius: r } : {}), blocks: (o.blocks ?? []).map(({ radius: _r, ...b }) => b) }))}
-          rooms={selBlock ? { open: openHere.has(selBlock.dept), count: roomsNeeded(summary, level.id, selBlock.dept).length } : undefined}
-          onOpenRooms={(dept) => edit((o) => openRooms(project, o, level.id, dept))}
-          onCloseRooms={(dept) => { setSel({ block: dept }); edit((o) => closeRooms(project, o, level.id, dept)); }}
-          onCoreRadiusEverywhere={(r) => edit((o) => ({ ...o, cores: (o.cores ?? []).map(({ radius: _r, ...c }) => (r > 0 ? { ...c, radius: r } : c)) }))}
-          onCore={(c) => edit((o) => ({ ...o, cores: (o.cores ?? []).map((x) => (x.id === c.id ? c : x)) }))}
-          onDeleteCore={(id) => { setSel(null); edit((o) => ({ ...o, cores: (o.cores ?? []).filter((x) => x.id !== id) })); }}
-          onSelectRooms={(dept) => { const keys = shownRooms.filter((r) => deptOfRoom(r) === dept).map(roomKey); setSel(keys.length === 1 ? { room: keys[0] } : keys.length ? { rooms: keys } : null); }}
-        />
-        )}
+        <div className="card">
+          <h3>Selected</h3>
+          <p className="small-note" style={{ margin: 0 }}>Click a block, room, core, the footprint or an underlay to edit it in the panel on the plan. Shift-click rooms to pick several.</p>
+        </div>
       </aside>
       <section className="main canvas">
         <div className="toolbar">
@@ -712,6 +716,13 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
               })}
             </g>
             {renderUnderlays(true)}
+            {selUnderlay && (() => {
+              const u = draft?.underlay?.id === selUnderlay.id ? draft.underlay : selUnderlay;
+              const b = underlayBoxes.get(u.id);
+              if (!b) return null;
+              const pts = [[b.x, b.y], [b.x + b.w, b.y], [b.x + b.w, b.y + b.h], [b.x, b.y + b.h]].map(([x, y]) => toPlan(u, x, y));
+              return <polygon data-ui points={pts.map((q) => `${X(q.x)},${Y(q.y)}`).join(' ')} fill="none" stroke={C.guide} strokeWidth={2} strokeDasharray="8 5" pointerEvents="none" />;
+            })()}
             {calib && (
               <g data-ui pointerEvents="none">
                 {calib.pts.map((p, i) => <circle key={i} cx={X(p.x)} cy={Y(p.y)} r={5} fill="#fff" stroke={C.guide} strokeWidth={2} />)}
@@ -777,6 +788,36 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
               </g>
             )}
           </svg>
+          {hasSelection && (
+            <div className="inspector" onPointerDown={(e) => e.stopPropagation()}>
+              <button className="inspector-close" onClick={() => setSel(null)} title="Close (Esc)" aria-label="Close the panel">×</button>
+                  {pickedRooms.length > 0 ? (
+                <RoomsCard rooms={pickedRooms} level={level.name} colour={colour} onRooms={saveRooms} select={selectMore}
+                  onSelect={(keys) => setSel(keys.length === 1 ? { room: keys[0] } : { rooms: keys })}
+                  onCloseRooms={(dept) => { setSel({ block: dept }); edit((o) => closeRooms(project, o, level.id, dept)); }} />
+              ) : selUnderlay ? (
+                <UnderlayCard project={project} dispatch={dispatch} level={level} onError={onError} focus={selUnderlay.id}
+                  target={{ x: 0, y: 0 }} calibrating={calib?.id ?? null} onCalibrate={(id) => setCalib(id ? { id, pts: [] } : null)} />
+              ) : (
+              <SelectedCard
+                block={selBlock} core={selCore} level={level.name} colour={colour} planRadius={option.cornerRadius ?? 0}
+                footprint={selFoot ? footprint : undefined} levels={option.levels.length} onRedraw={startDrawing} onCopyFootprint={copyFootprint}
+                voidArea={selBlock ? (deptOnLevel(selBlock.dept)?.void ?? 0) * summary.spread : 0}
+                storeys={selBlock ? { now: blockStoreys(option, selBlock, deptOnLevel(selBlock.dept), option.levels.indexOf(level)), auto: blockStoreys(option, {}, deptOnLevel(selBlock.dept), option.levels.indexOf(level)), max: option.levels.length - option.levels.indexOf(level), voidOnly: isVoidOnly(deptOnLevel(selBlock.dept)) } : undefined}
+                floorHeight={floorHeight}
+                onBlock={saveBlock}
+                onRadiusEverywhere={(r) => edit(({ cornerRadius: _c, ...o }) => ({ ...o, ...(r > 0 ? { cornerRadius: r } : {}), blocks: (o.blocks ?? []).map(({ radius: _r, ...b }) => b) }))}
+                rooms={selBlock ? { open: openHere.has(selBlock.dept), count: roomsNeeded(summary, level.id, selBlock.dept).length } : undefined}
+                onOpenRooms={(dept) => edit((o) => openRooms(project, o, level.id, dept))}
+                onCloseRooms={(dept) => { setSel({ block: dept }); edit((o) => closeRooms(project, o, level.id, dept)); }}
+                onCoreRadiusEverywhere={(r) => edit((o) => ({ ...o, cores: (o.cores ?? []).map(({ radius: _r, ...c }) => (r > 0 ? { ...c, radius: r } : c)) }))}
+                onCore={(c) => edit((o) => ({ ...o, cores: (o.cores ?? []).map((x) => (x.id === c.id ? c : x)) }))}
+                onDeleteCore={(id) => { setSel(null); edit((o) => ({ ...o, cores: (o.cores ?? []).filter((x) => x.id !== id) })); }}
+                onSelectRooms={(dept) => { const keys = shownRooms.filter((r) => deptOfRoom(r) === dept).map(roomKey); setSel(keys.length === 1 ? { room: keys[0] } : keys.length ? { rooms: keys } : null); }}
+              />
+              )}
+            </div>
+          )}
         </div>
       </section>
     </div>

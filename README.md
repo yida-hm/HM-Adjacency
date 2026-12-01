@@ -197,6 +197,10 @@ python -I tools/extract_dfe_models.py <Schedule_of_Spaces.xlsx> src/data/dfeMode
   moved (never reshaped) so its sides sit on the nearest edge of the footprint, a core or a block already tidied,
   when one is within 1.5 m, which also closes small gaps. It prefers a position that clears an overlap, and skips a
   move that would overlap another block or leave the footprint. No auto-arrange beyond that.
+- **Selected panel**: clicking a block, room (or several), core, the footprint or an underlay opens its settings in a
+  panel over the right of the plan (× or Esc closes it). Clicking an empty part of the footprint picks the
+  footprint; clicking the same place again picks the underlay under it (and an underlay outside the footprint is
+  picked straight away), outlined in pink.
 - **Shape**: a block's proportions can be changed before it's placed too. In the tray it has east and south handles
   (its north-west corner stays put). The Selected card takes a typed width or depth, applied as it's typed (the other
   follows, keeping the area), has proportion buttons (1:1, 4:3, 3:2, 2:1, 3:1, long side to short, the way the block

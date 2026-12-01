@@ -391,6 +391,17 @@ table.map select { border: 1px solid var(--hair); border-radius: 8px; padding: 2
 .main.canvas { display: flex; flex-direction: column; overflow: hidden; padding-bottom: 16px; }
 .stage { flex: 1; min-height: 0; position: relative; background: var(--paper); border: 1px solid var(--hair); border-radius: 14px; overflow: hidden; }
 svg.bubbles { display: block; touch-action: none; user-select: none; }
+/* The block plan's panel for what's selected, over the right of the plan. */
+.inspector {
+  position: absolute; top: 52px; right: 12px; width: 290px; max-height: calc(100% - 64px); overflow-y: auto; z-index: 3;
+  border-radius: 14px; box-shadow: 0 8px 24px var(--shadow);
+}
+.inspector .card { margin: 0; }
+.inspector-close {
+  position: absolute; top: 6px; right: 8px; z-index: 1; width: 26px; height: 26px; border: 0; border-radius: 8px;
+  background: transparent; color: var(--mute); font-size: 18px; line-height: 1; cursor: pointer;
+}
+.inspector-close:hover { background: var(--tint); color: var(--navy); }
 .stage-tip { position: absolute; top: 16px; left: 16px; right: 16px; margin: 0; }
 .toolbar .sep { width: 1px; height: 20px; background: var(--hair); }
 .legend.lines span { gap: 6px; }
