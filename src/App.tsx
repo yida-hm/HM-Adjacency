@@ -20,6 +20,7 @@ import { MatrixView } from './ui/MatrixView';
 import { SpacesView } from './ui/SpacesView';
 import { StackingView } from './ui/StackingView';
 import { StartScreen } from './ui/StartScreen';
+import { ThemeMenu } from './ui/ThemeMenu';
 
 // The generator carries DfE's model room lists, so it's only loaded when opened.
 const GeneratorDialog = lazy(() => import('./ui/GeneratorDialog').then((m) => ({ default: m.GeneratorDialog })));
@@ -162,6 +163,7 @@ export function App() {
         />
         <span className="spacer" />
         {unsaved && <span className="unsaved" title="Autosaved in this browser. Download the project file to keep it.">Not downloaded yet</span>}
+        <ThemeMenu />
         <button className="btn quiet" onClick={newProject}>New</button>
         <button className="btn quiet" onClick={openProject}>Open…</button>
         <button className="btn" onClick={saveProject} disabled={empty}>Save</button>

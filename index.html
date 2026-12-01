@@ -7,6 +7,14 @@
 <meta name="theme-color" content="#1D3C5E">
 <link rel="icon" href="./icon-192.png">
 <title>HM Adjacency</title>
+<script>
+// Light or dark before anything is drawn (src/ui/theme.ts has the rest).
+try {
+  var t = localStorage.getItem('hm-adjacency-theme');
+  if (t !== 'light' && t !== 'dark') t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  document.documentElement.dataset.theme = t;
+} catch (e) {}
+</script>
 </head>
 <body>
 <div id="root"></div>
