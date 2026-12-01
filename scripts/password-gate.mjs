@@ -61,7 +61,7 @@ export function gatePage(bin) {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
-<meta name="theme-color" content="#1D3C5E">
+<meta name="theme-color" content="#0D5C58">
 <link rel="icon" href="./icon-192.png">
 <title>HM Adjacency</title>
 <script>
@@ -86,13 +86,13 @@ export function gatePage(bin) {
 html.gated {
   color-scheme: light;
   --bg: #f6f8fa; --card: #ffffff; --hair: #e3e7eb; --line: #c9cbcc; --ink: #111111; --ink-2: #3c3c3c; --mute: #6b6d6e;
-  --navy: #1D3C5E; --mid: #4E95CF; --focus: #105495; --primary: #105495; --primary-hover: #1D3C5E; --danger: #b3261e;
-  --field: #ffffff; --shadow: rgba(29, 60, 94, .08);
+  --navy: #0D5C58; --mid: #018961; --focus: #017A56; --primary: #017A56; --primary-hover: #0D5C58; --danger: #b3261e;
+  --field: #ffffff; --shadow: rgba(13, 92, 88, .08);
 }
 html.gated[data-theme="dark"] {
   color-scheme: dark;
   --bg: #11161c; --card: #192028; --hair: #2a333d; --line: #46525e; --ink: #e7ebef; --ink-2: #c2c9d0; --mute: #8f9aa5;
-  --navy: #d6e4f3; --mid: #5aa5e2; --focus: #8ec0ee; --primary: #2266a8; --primary-hover: #2d78c2; --danger: #ff8f85;
+  --navy: #d3ebe1; --mid: #4fc497; --focus: #7fd3b0; --primary: #0f7a57; --primary-hover: #13936a; --danger: #ff8f85;
   --field: #11161c; --shadow: rgba(0, 0, 0, .4);
 }
 html.gated, html.gated body { margin: 0; min-height: 100%; }

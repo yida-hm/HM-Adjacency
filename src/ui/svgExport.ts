@@ -6,10 +6,35 @@ export const FONT = '"HK Grotesk Pro", "Hanken Grotesk", "Segoe UI", Arial, sans
 
 export const safeName = (name: string) => (name || 'Untitled project').replace(/[\\/:*?"<>|]+/g, '-').trim();
 
+/** A group id that Illustrator shows as a readable layer name ("Level First floor" → "Level-First-floor"). */
+export const layerId = (name: string) => name.replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'Layer';
+
+/**
+ * Makes the drawing easier to take on in Illustrator (and other editors): named groups are already in place, and
+ * here text with a white halo (paint-order, which Illustrator ignores, so the halo would cover the letters) becomes
+ * two copies, the halo behind; tooltips, pointer and cursor settings go.
+ */
+function forEditors(el: SVGSVGElement) {
+  el.querySelectorAll('title').forEach((x) => x.remove());
+  el.querySelectorAll('[pointer-events]').forEach((x) => x.removeAttribute('pointer-events'));
+  el.querySelectorAll('[style]').forEach((x) => { if (/cursor/.test(x.getAttribute('style') ?? '')) x.removeAttribute('style'); });
+  el.querySelectorAll('text[paint-order]').forEach((t) => {
+    const halo = t.cloneNode(true) as Element;
+    halo.removeAttribute('paint-order');
+    halo.setAttribute('fill', 'none');
+    halo.querySelectorAll('tspan[fill]').forEach((s) => s.removeAttribute('fill'));
+    t.removeAttribute('paint-order');
+    t.removeAttribute('stroke'); t.removeAttribute('stroke-width'); t.removeAttribute('stroke-linejoin');
+    t.parentNode?.insertBefore(halo, t);
+  });
+}
+
 export function svgMarkup(svg: SVGSVGElement, w: number, h: number, title?: string): string {
   const el = svg.cloneNode(true) as SVGSVGElement;
   el.querySelectorAll('[data-ui]').forEach((x) => x.remove());
   el.querySelectorAll('[data-dim]').forEach((x) => x.removeAttribute('opacity'));
+  forEditors(el);
+  el.removeAttribute('class');
   const ns = 'http://www.w3.org/2000/svg';
   el.setAttribute('xmlns', ns);
   el.setAttribute('width', String(w));

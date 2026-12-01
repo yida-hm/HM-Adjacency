@@ -5,6 +5,7 @@ import {
   roundedOutline, snapRect, stretchBlock, suggestedFootprint, syncBlocks,
   insertVertex, moveEdge, moveVertex, outlineCrosses, outlineProblem, overlapArea, proportionBlock, removeVertex, repackTray, reshapeBlock,
   tidyOutline, turnBlock,
+  alignBlocks, alignedWith, fitStair, snapStretch, stairLayout, stairLines,
 } from './blockplan';
 import { parseProject, serializeProject } from '../io/projectFile';
 import { createOption, normaliseOption } from './options';
@@ -283,4 +284,73 @@ describe('the tray after a waiting block changes shape', () => {
     expect(block(next, 'Hall')).toMatchObject({ w: tall.w, h: tall.h });
     for (const b of waiting) expect(b.x).toBeGreaterThanOrEqual(38); // still east of the footprint
   });
+});
+
+describe('snapping and lining up', () => {
+  const b: Block = { dept: 'X', level: 'L1', x: 0, y: 0, w: 10, h: 10, placed: true };
+
+  it('snaps a stretched edge, or the side that follows it, to the nearest other edge', () => {
+    // dragging the east edge to 12.6 m: at 12.5 m wide the south side lands on a neighbour's edge at y = 2
+    expect(snapStretch(b, 'e', 12.6, [], [2], 0.5, 0.5)).toMatchObject({ w: 12.5, h: 8, y: 2 });
+    expect(snapStretch(b, 'e', 12.9, [13], [2], 0.5, 0.5)).toMatchObject({ w: 13 });
+    // nothing near: the dragged edge goes to the grid
+    expect(snapStretch(b, 'n', 12.2, [], [], 0.5, 0.1).h).toBe(12);
+    expect(alignedWith({ x: 0, y: 2, w: 12.5, h: 8 }, [12.5, 40], [2])).toEqual({ xs: [12.5], ys: [2] });
+  });
+
+  it('lines placed blocks up with the footprint and each other, without reshaping or overlapping them', () => {
+    const p = school();
+    let o = normaliseOption(p, { ...createOption(p), footprints: { L1: rectangle(40, 30) } });
+    o = place(o, 'Kitchen', 0.4, 0.3); // 150 m²
+    const k = block(o, 'Kitchen');
+    o = place(o, 'Dining', k.w + 0.4 + 0.6, 0.6); // a small gap east of the kitchen
+    const { option: tidy, moved } = alignBlocks(o, 'L1');
+    expect(moved).toBe(2);
+    expect(block(tidy, 'Kitchen')).toMatchObject({ x: 0, y: 0, w: k.w, h: k.h });
+    expect(block(tidy, 'Dining').x).toBeCloseTo(block(tidy, 'Kitchen').w, 3); // now touching
+    expect(block(tidy, 'Dining').y).toBe(0);
+    expect(alignBlocks(tidy, 'L1').moved).toBe(0);
+  });
+});
+
+describe('dog-leg stairs', () => {
+  const stair = { id: 'C1', kind: 'stair' as const, name: 'Stair 1', x: 0, y: 0, w: 6.6, h: 3 };
+
+  it('works out risers and goings from the floor-to-floor height', () => {
+    const s = stairLayout(stair, 4.5);
+    expect(s).toMatchObject({ alongX: true, risers: 27, flights: [14, 13], flightWidth: 1.45, landing: 1.45, tooShort: false });
+    expect(s.riser).toBeCloseTo(0.1667, 3);
+    expect(s.going).toBeCloseTo((6.6 - 2.9) / 13, 6);
+    expect(stairLayout({ ...stair, w: 3, h: 6.6 }, 4.5).alongX).toBe(false);
+    expect(stairLayout(stair, 6).tooShort).toBe(true);
+  });
+
+  it('fits a stair to a floor height, keeping its centre', () => {
+    const f = fitStair(stair, 6); // 36 risers, 17 treads a flight: 2 × 1.45 + 17 × 0.28 = 7.66
+    expect(f.w).toBe(7.7);
+    expect(f.x + f.w / 2).toBeCloseTo(3.3);
+    expect(stairLayout(f, 6).tooShort).toBe(false);
+  });
+
+  it('draws both flights, the well and the landings, with the walking line ending at the half landing', () => {
+    const s = stairLines(stair, 4.5);
+    expect(s.lines).toHaveLength(2 + 2 + 12 * 2);
+    expect(s.walk[1].x).toBeGreaterThan(6.6 - 1.45);
+    const flipped = stairLines({ ...stair, flip: true }, 4.5);
+    expect(flipped.walk[1].x).toBeLessThan(1.45);
+    expect(s.label.x).toBeCloseTo(0.725);
+  });
+});
+
+it('when lining up, clears an overlap rather than take a nearer edge that leaves it', () => {
+  const p = school();
+  let o = normaliseOption(p, { ...createOption(p), footprints: { L1: rectangle(40, 40) } });
+  o = place(o, 'Kitchen', 0, 0);
+  const k = block(o, 'Kitchen');
+  o = place(o, 'Dining', 0, k.h - 0.6); // overlapping the kitchen by 0.6 m
+  const d = block(o, 'Dining');
+  // a lift whose top edge would line the dining block up 0.1 m away, still overlapping
+  o = { ...o, cores: [{ id: 'C1', kind: 'lift', name: 'Lift', x: 30, y: k.h - 0.5 + d.h - 2.5, w: 2.5, h: 2.5 }] };
+  const tidy = alignBlocks(o, 'L1').option;
+  expect(block(tidy, 'Dining').y).toBeCloseTo(k.h, 3);
 });

@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState, type Dispatch, type PointerEvent as RPointerEvent } from 'react';
 import { ColoursButton } from './ColoursDialog';
-import { buildAxon, CORNER_NAMES, DEFAULT_AXON, spreadLabels, type AxonScene, type XY } from '../model/axon';
+import { buildAxon, CORNER_NAMES, DEFAULT_AXON, spreadLabels, type AxonScene, type Face, type XY } from '../model/axon';
 import { splitDeptKey } from '../model/project';
 import type { AxonSettings, Project } from '../model/types';
 import type { Action } from '../state/store';
 import { OptionBar, useActiveOption } from './OptionBar';
-import { downloadPng, downloadSvg, FONT, safeName } from './svgExport';
+import { downloadPng, downloadSvg, FONT, layerId, safeName } from './svgExport';
 
 /**
  * The exploded axon (stage 6, Q29, Q30, Q31): exploded levels with dashed alignment lines, department colours with
@@ -29,6 +29,8 @@ export function AxonView({ project, dispatch, onError }: { project: Project; dis
   const svgRef = useRef<SVGSVGElement>(null);
   const drag = useRef<{ sx: number; sy: number; v: View } | null>(null);
   const vRef = useRef<View>({ k: 1, x: 0, y: 0 });
+  /** A label being dragged: where its leader starts, on screen. */
+  const [moving, setMoving] = useState<{ key: string; sx: number; sy: number; from: XY; at: XY; anchor: XY } | null>(null);
 
   useEffect(() => {
     const el = boxRef.current;
@@ -68,9 +70,37 @@ export function AxonView({ project, dispatch, onError }: { project: Project; dis
   const inset = fitInto(assembled, { x: size.w - 250, y: size.h - bottom + 8, w: 230, h: bottom - 30 });
   const Q = (pt: XY): XY => [pt[0] * inset.k + inset.x, pt[1] * inset.k + inset.y];
 
-  // Labels on leaders, in a column on the left, spread so they don't overlap.
-  const anchors = scene.levels.flatMap((l) => l.anchors.map((a) => ({ ...a, at: P(a.at) })));
-  const labelYs = settings.labels ? spreadLabels(anchors.map((a) => a.at[1]), 15) : [];
+  // Labels on leaders: in a column on the left, spread so they don't overlap, unless dragged somewhere else.
+  // `from` is where the leader starts, on screen.
+  const keyPrefix = `${option.id}|${settings.show}|${settings.projection}|${settings.corner}|`;
+  const raw = scene.levels.flatMap((l) => l.anchors.map((a) => {
+    const key = `${keyPrefix}${l.id}|${a.dept}`;
+    return { ...a, key, at: P(a.at), offset: settings.labelAt?.[key] };
+  }));
+  const column = raw.filter((a) => !a.offset);
+  const columnYs = settings.labels ? spreadLabels(column.map((a) => a.at[1]), 15) : [];
+  const anchors = raw.map((a) => {
+    const from: XY = moving?.key === a.key ? moving.at
+      : a.offset ? [a.at[0] + a.offset[0] * v.k, a.at[1] + a.offset[1] * v.k]
+        : [labelW - 12, columnYs[column.indexOf(a)]];
+    return { ...a, from };
+  });
+  const movedLabels = raw.filter((a) => a.offset).length;
+  const resetLabels = () => dispatch({
+    type: 'update',
+    recipe: (p) => {
+      const ax = p.axon ?? DEFAULT_AXON;
+      const kept = Object.fromEntries(Object.entries(ax.labelAt ?? {}).filter(([k]) => !k.startsWith(keyPrefix)));
+      const { labelAt: _l, ...rest } = ax;
+      return { ...p, axon: Object.keys(kept).length ? { ...rest, labelAt: kept } : rest };
+    },
+  });
+  function downLabel(e: RPointerEvent, a: (typeof anchors)[number]) {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    svgRef.current!.setPointerCapture(e.pointerId);
+    setMoving({ key: a.key, sx: e.clientX, sy: e.clientY, from: a.from, at: a.from, anchor: a.at });
+  }
 
   const title = `${project.info.name} · ${option.name} · ${settings.show === 'bubbles' ? '3D bubble view' : 'Exploded axon'}`;
   const fileBase = `${safeName(project.info.name)} - ${option.name} - ${settings.show === 'bubbles' ? '3D bubbles' : 'axon'}`;
@@ -103,10 +133,18 @@ export function AxonView({ project, dispatch, onError }: { project: Project; dis
           </div>
           <label className="slider">
             <span>Explode <b>{scene.explode} m{settings.explode === undefined ? ' (auto)' : ''}</b></span>
-            <input type="range" min={0} max={Math.max(30, scene.explode * 2)} step={1} value={scene.explode} onChange={(e) => set({ explode: Number(e.target.value) })} />
+            {/* The range is fixed by the building's size (not by the value), so the drawing stays on the page. */}
+            <input type="range" min={0} max={scene.maxExplode} step={1} value={scene.explode}
+              onChange={(e) => { set({ explode: Number(e.target.value) }); setView(null); }} />
           </label>
-          {settings.explode !== undefined && <button className="btn small quiet" onClick={() => dispatch({ type: 'update', recipe: (p) => { const { explode: _e, ...rest } = p.axon ?? DEFAULT_AXON; return { ...p, axon: rest }; } })}>Back to auto</button>}
+          {settings.explode !== undefined && <button className="btn small quiet" onClick={() => { setView(null); dispatch({ type: 'update', recipe: (p) => { const { explode: _e, ...rest } = p.axon ?? DEFAULT_AXON; return { ...p, axon: rest }; } }); }}>Back to auto ({scene.autoExplode} m)</button>}
           <label className="check"><input type="checkbox" checked={settings.labels} onChange={(e) => set({ labels: e.target.checked })} /> Labels on leaders</label>
+          {settings.labels && (
+            <>
+              <p className="small-note" style={{ marginBottom: 0 }}>Drag a label to move it; its leader follows.</p>
+              {movedLabels > 0 && <button className="btn small quiet" onClick={resetLabels}>Put {movedLabels === 1 ? 'the moved label' : `the ${movedLabels} moved labels`} back</button>}
+            </>
+          )}
         </div>
         <div className="card">
           <h3>What's drawn</h3>
@@ -134,49 +172,66 @@ export function AxonView({ project, dispatch, onError }: { project: Project; dis
         <div className="stage" ref={boxRef}>
           <svg ref={svgRef} className="bubbles" width={size.w} height={size.h} fontFamily={FONT}
             onPointerDown={(e: RPointerEvent) => { if (e.button !== 0) return; svgRef.current!.setPointerCapture(e.pointerId); drag.current = { sx: e.clientX, sy: e.clientY, v }; }}
-            onPointerMove={(e) => { const d = drag.current; if (d && Math.hypot(e.clientX - d.sx, e.clientY - d.sy) > 3) setView({ ...d.v, x: d.v.x + e.clientX - d.sx, y: d.v.y + e.clientY - d.sy }); }}
-            onPointerUp={() => { drag.current = null; }}>
-            {scene.levels.map((l) => (
-              <g key={l.id}>
-                {l.faces.map((f, i) => (
-                  <polygon key={i} points={f.points.map((pt) => P(pt).join(',')).join(' ')} fill={f.fill} stroke={f.stroke} strokeWidth={f.strokeWidth ?? 0.8} strokeLinejoin="round" />
-                ))}
-                {l.guides.map(([a, b], i) => {
-                  const [x1, y1] = P(a), [x2, y2] = P(b);
-                  return <line key={`g${i}`} x1={x1} y1={y1} x2={x2} y2={y2} stroke="#7d8790" strokeWidth={1} strokeDasharray="4 4" />;
+            onPointerMove={(e) => {
+              if (moving) { setMoving({ ...moving, at: [moving.from[0] + e.clientX - moving.sx, moving.from[1] + e.clientY - moving.sy] }); return; }
+              const d = drag.current; if (d && Math.hypot(e.clientX - d.sx, e.clientY - d.sy) > 3) setView({ ...d.v, x: d.v.x + e.clientX - d.sx, y: d.v.y + e.clientY - d.sy });
+            }}
+            onPointerUp={() => {
+              drag.current = null;
+              if (!moving) return;
+              setMoving(null);
+              if (Math.hypot(moving.at[0] - moving.from[0], moving.at[1] - moving.from[1]) < 2) return;
+              // Kept relative to the leader's end, in drawing units, so it stays put when zooming or exploding.
+              const at: [number, number] = [(moving.at[0] - moving.anchor[0]) / v.k, (moving.at[1] - moving.anchor[1]) / v.k];
+              set({ labelAt: { ...(settings.labelAt ?? {}), [moving.key]: at } });
+            }}>
+            <g id="Levels">
+              {scene.levels.map((l) => (
+                <g key={l.id} id={layerId(`Level ${l.name}`)}>
+                  {l.faces.map((f, i) => <FacePath key={i} f={f} T={P} width={f.strokeWidth ?? 0.8} />)}
+                  {l.guides.map(([a, b], i) => {
+                    const [x1, y1] = P(a), [x2, y2] = P(b);
+                    return <line key={`g${i}`} x1={x1} y1={y1} x2={x2} y2={y2} stroke="#7d8790" strokeWidth={1} strokeDasharray="4 4" />;
+                  })}
+                </g>
+              ))}
+            </g>
+            <g id="Level-tags">
+              {scene.levels.map((l) => {
+                const [x, y] = P(l.tag);
+                return (
+                  <g key={`t-${l.id}`}>
+                    <line x1={x + 4} y1={y} x2={x + 16} y2={y} stroke="#7d8790" strokeWidth={1} />
+                    <text x={x + 20} y={y - 2} fontSize={13} fontWeight={700} fill={INK}>{l.name}</text>
+                    <text x={x + 20} y={y + 13} fontSize={11} fill={SUB}>{l.sub}</text>
+                  </g>
+                );
+              })}
+            </g>
+            {settings.labels && (
+              <g id="Labels">
+                {anchors.map((a) => {
+                  const [ax, ay] = a.at, [lx, ly] = a.from;
+                  // The text sits on the far side of a short tick from the leader's end.
+                  const right = lx > ax;
+                  const tick = right ? lx - 10 : lx + 10;
+                  return (
+                    <g key={a.key} onPointerDown={(e) => downLabel(e, a)} style={{ cursor: moving?.key === a.key ? 'grabbing' : 'grab' }}>
+                      <polyline points={`${lx},${ly} ${tick},${ly} ${ax},${ay}`} fill="none" stroke="#7d8790" strokeWidth={0.8} pointerEvents="none" />
+                      <circle cx={ax} cy={ay} r={2} fill={INK} pointerEvents="none" />
+                      <text x={right ? lx + 4 : lx - 4} y={ly + 4} fontSize={11.5} textAnchor={right ? 'start' : 'end'} fill={INK}>{clip(splitDeptKey(a.dept)[1], 26)}</text>
+                    </g>
+                  );
                 })}
               </g>
-            ))}
-            {scene.levels.map((l) => {
-              const [x, y] = P(l.tag);
-              return (
-                <g key={`t-${l.id}`}>
-                  <line x1={x + 4} y1={y} x2={x + 16} y2={y} stroke="#7d8790" strokeWidth={1} />
-                  <text x={x + 20} y={y - 2} fontSize={13} fontWeight={700} fill={INK}>{l.name}</text>
-                  <text x={x + 20} y={y + 13} fontSize={11} fill={SUB}>{l.sub}</text>
-                </g>
-              );
-            })}
-            {settings.labels && anchors.map((a, i) => {
-              const y = labelYs[i];
-              const [ax, ay] = a.at;
-              return (
-                <g key={`l${i}`} pointerEvents="none">
-                  <polyline points={`${labelW - 12},${y} ${labelW - 2},${y} ${ax},${ay}`} fill="none" stroke="#7d8790" strokeWidth={0.8} />
-                  <circle cx={ax} cy={ay} r={2} fill={INK} />
-                  <text x={labelW - 16} y={y + 4} fontSize={11.5} textAnchor="end" fill={INK}>{clip(splitDeptKey(a.dept)[1], 26)}</text>
-                </g>
-              );
-            })}
+            )}
             {settings.show === 'blocks' && (
-              <g>
-                {assembled.levels.map((l) => l.faces.map((f, i) => (
-                  <polygon key={`a-${l.id}-${i}`} points={f.points.map((pt) => Q(pt).join(',')).join(' ')} fill={f.fill} stroke={f.stroke} strokeWidth={0.5} strokeLinejoin="round" />
-                )))}
+              <g id="Assembled">
+                {assembled.levels.map((l) => l.faces.map((f, i) => <FacePath key={`a-${l.id}-${i}`} f={f} T={Q} width={0.5} />))}
                 <text x={size.w - 135} y={size.h - 10} fontSize={11} textAnchor="middle" fill={SUB}>Assembled</text>
               </g>
             )}
-            <g>
+            <g id="Legend">
               {scene.depts.map((d, i) => {
                 const col = Math.floor(i / legendRows), row = i % legendRows;
                 const x = 20 + col * 190, y = size.h - bottom + 22 + row * 17;
@@ -215,3 +270,11 @@ function fitInto(scene: AxonScene, box: { x: number; y: number; w: number; h: nu
 }
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+
+/** One face of the axon: a polygon, or a path when it has openings (a slab with a void cut out). */
+function FacePath({ f, T, width }: { f: Face; T: (pt: XY) => XY; width: number }) {
+  const pts = (ring: XY[]) => ring.map((pt) => T(pt).join(',')).join(' ');
+  if (!f.holes?.length) return <polygon points={pts(f.points)} fill={f.fill} stroke={f.stroke} strokeWidth={width} strokeLinejoin="round" />;
+  const d = [f.points, ...f.holes].map((ring) => `M${pts(ring).replace(/ /g, 'L')}Z`).join('');
+  return <path d={d} fillRule="evenodd" fill={f.fill} stroke={f.stroke} strokeWidth={width} strokeLinejoin="round" />;
+}

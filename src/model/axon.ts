@@ -1,7 +1,7 @@
 import { buildGraph, freshLayout } from './bubbles';
 import { cornerRadius, roundedOutline } from './blockplan';
-import { blockArea, summarise } from './stacking';
-import type { AxonSettings, DesignOption, Point, Project } from './types';
+import { blockArea, summarise, type DeptOnLevel } from './stacking';
+import type { AxonSettings, Block, DesignOption, Point, Project } from './types';
 
 /**
  * The exploded axon (stage 6, Q29, Q30, Q31): levels drawn as grey slabs with the department blocks standing on
@@ -22,6 +22,8 @@ export interface Face {
   stroke: string;
   strokeWidth?: number;
   opacity?: number;
+  /** Openings in the face (a slab with a void over a double-height space below). */
+  holes?: XY[][];
 }
 
 export interface LevelScene {
@@ -41,6 +43,9 @@ export interface LevelScene {
 export interface AxonScene {
   /** The gap between levels used, metres. */
   explode: number;
+  /** The gap the drawing would use by itself, and the most the slider offers. */
+  autoExplode: number;
+  maxExplode: number;
   levels: LevelScene[];
   /** Dashed alignment lines between exploded levels. */
   guides: [XY, XY][];
@@ -136,7 +141,7 @@ export function depthOrder<T extends { p0: number; p1: number; q0: number; q1: n
   return out;
 }
 
-function slabFaces(outline: Point[], z: number, pq: (x: number, y: number) => XY, toScreen: (p: number, q: number, z: number) => XY): Face[] {
+function slabFaces(outline: Point[], z: number, pq: (x: number, y: number) => XY, toScreen: (p: number, q: number, z: number) => XY, holes: Point[][] = []): Face[] {
   const pts = outline.map((p) => pq(p.x, p.y));
   // Make the outline anticlockwise in (p, q) so outward normals are consistent.
   let area = 0;
@@ -153,8 +158,26 @@ function slabFaces(outline: Point[], z: number, pq: (x: number, y: number) => XY
     });
   }
   sides.sort((x, y) => x.mid - y.mid);
-  return [...sides.map((s) => s.face), { points: pts.map(([p, q]) => toScreen(p, q, z)), fill: '#dde2e7', stroke: '#8d96a0', strokeWidth: 0.8 }];
+  const top: Face = { points: pts.map(([p, q]) => toScreen(p, q, z)), fill: '#dde2e7', stroke: '#8d96a0', strokeWidth: 0.8 };
+  if (holes.length) top.holes = holes.map((h) => h.map((p) => { const [a, b] = pq(p.x, p.y); return toScreen(a, b, z); }));
+  return [...sides.map((s) => s.face), top];
 }
+
+/**
+ * How many storeys a block rises through: its own setting, else as many as the tallest space in it on this level
+ * (the Stacking tab's height), never past the top level.
+ */
+export function blockStoreys(option: DesignOption, block: Pick<Block, 'storeys'>, dept: DeptOnLevel | undefined, levelIndex: number): number {
+  const spans = dept?.rooms.map((r) => option.spans?.[r.space.id] ?? 1) ?? [];
+  const n = block.storeys ?? Math.max(1, ...spans);
+  return Math.max(1, Math.min(Math.round(n), option.levels.length - levelIndex));
+}
+
+/** A block that is all void (over a double-height space below): it's cut out of the slab, not drawn as a block. */
+export const isVoidOnly = (dept: DeptOnLevel | undefined) => !!dept && dept.void > 0 && dept.net + dept.nonNet <= 0;
+
+/** The explode slider's top end: two and a half times the automatic gap, so upper levels stay in the drawing. */
+export const explodeLimit = (auto: number) => Math.max(10, Math.round(auto * 2.5));
 
 /** Convex hull (monotone chain), for the side of a disc. */
 function hull(points: XY[]): XY[] {
@@ -206,7 +229,9 @@ export function buildAxon(project: Project, option: DesignOption, settings: Axon
   const { pq, toScreen } = projector(settings, centre);
   const sumPQ = plan.map((p) => { const [a, b] = pq(p.x, p.y); return a + b; });
   const depth = sumPQ.length ? (Math.max(...sumPQ) - Math.min(...sumPQ)) * Math.sin(((settings.projection === 'planometric' ? 45 : 30) * Math.PI) / 180) : 0;
-  const explode = explodeOverride ?? settings.explode ?? Math.max(4, Math.round(depth * 0.6));
+  const autoExplode = Math.max(4, Math.round(depth * 0.6));
+  const maxExplode = explodeLimit(autoExplode);
+  const explode = explodeOverride ?? Math.min(settings.explode ?? autoExplode, maxExplode);
 
   const levels: LevelScene[] = [];
   const guides: [XY, XY][] = [];
@@ -242,16 +267,26 @@ export function buildAxon(project: Project, option: DesignOption, settings: Axon
         depts.add(d.dept);
       }
     } else {
-      if (outline) faces.push(...slabFaces(outline, base, pq, toScreen));
       const boxes: Box[] = [];
-      const toBox = (r: { x: number; y: number; w: number; h: number }, fill: string, stroke: string, dept?: string, radius = 0): Box => {
+      const holes: Point[][] = [];
+      const toBox = (r: { x: number; y: number; w: number; h: number }, fill: string, stroke: string, dept?: string, radius = 0, z1 = top): Box => {
         const a = pq(r.x, r.y), b = pq(r.x + r.w, r.y + r.h);
-        const box: Box = { p0: Math.min(a[0], b[0]), p1: Math.max(a[0], b[0]), q0: Math.min(a[1], b[1]), q1: Math.max(a[1], b[1]), z0: base, z1: top, fill, stroke, dept };
+        const box: Box = { p0: Math.min(a[0], b[0]), p1: Math.max(a[0], b[0]), q0: Math.min(a[1], b[1]), q1: Math.max(a[1], b[1]), z0: base, z1, fill, stroke, dept };
         if (radius > 0) box.outline = roundedOutline(r, radius).map((p) => pq(p.x, p.y));
         return box;
       };
-      for (const b of placed.filter((x) => x.level === level.id)) { boxes.push(toBox(b, colour.get(b.dept) ?? '#999999', '#ffffff', b.dept, cornerRadius(option, b))); depts.add(b.dept); }
-      for (const c of cores) boxes.push(toBox(c, '#ffffff', '#5b6670'));
+      for (const b of placed.filter((x) => x.level === level.id)) {
+        const d = row.depts.find((x) => x.dept === b.dept);
+        const radius = cornerRadius(option, b);
+        if (isVoidOnly(d)) { holes.push(roundedOutline(b, radius)); continue; }
+        // A double-height block stands as tall as the storeys it rises through.
+        const n = blockStoreys(option, b, d, i);
+        const tall = summary.levels.slice(i, i + n).reduce((s, r) => s + r.level.height, 0);
+        boxes.push(toBox(b, colour.get(b.dept) ?? '#999999', '#ffffff', b.dept, radius, base + tall - SLAB));
+        depts.add(b.dept);
+      }
+      if (outline) faces.push(...slabFaces(outline, base, pq, toScreen, holes));
+      for (const c of cores) boxes.push(toBox(c, '#ffffff', '#5b6670', undefined, Math.max(0, Math.min(c.radius ?? 0, c.w / 2, c.h / 2))));
       for (const b of depthOrder(boxes)) {
         faces.push(...boxFaces(b, toScreen));
         if (b.dept) anchors.push({ dept: b.dept, at: toScreen((b.p0 + b.p1) / 2, (b.q0 + b.q1) / 2, b.z1) });
@@ -280,7 +315,7 @@ export function buildAxon(project: Project, option: DesignOption, settings: Axon
   });
   if (!Number.isFinite(x0)) { x0 = y0 = 0; x1 = y1 = 1; }
   const order = new Map(project.departments.map((d, i) => [d.key, i]));
-  return { levels, guides, bounds: { x0, y0, x1, y1 }, explode, depts: [...depts].sort((a, b) => (order.get(a) ?? 0) - (order.get(b) ?? 0)) };
+  return { levels, guides, bounds: { x0, y0, x1, y1 }, explode, autoExplode, maxExplode, depts: [...depts].sort((a, b) => (order.get(a) ?? 0) - (order.get(b) ?? 0)) };
 }
 
 /**

@@ -144,9 +144,18 @@ export interface Block {
   placed?: boolean;
   /** Corner radius, metres, for this block only; not set: the plan's. Drawing only: areas are of the rectangle. */
   radius?: number;
+  /**
+   * How many storeys the block rises through in the axon (a sports hall, an atrium). Not set: as tall as the
+   * tallest space in it on this level (the height set in the Stacking tab).
+   */
+  storeys?: number;
 }
 
-/** A stair or lift core: the same rectangle on every level, counted in gross (Q34). */
+/**
+ * A stair or lift core: the same rectangle on every level, counted in gross (Q34). A stair is drawn as a dog-leg:
+ * two flights side by side along its long side, a floor landing at one end and a half landing at the other, with
+ * its risers worked out from each level's floor-to-floor height.
+ */
 export interface Core {
   id: string;
   kind: 'stair' | 'lift';
@@ -155,6 +164,14 @@ export interface Core {
   y: number;
   w: number;
   h: number;
+  /** Corner radius, metres (not set: square corners). Drawing only. */
+  radius?: number;
+  /** Stairs: depth of each landing, metres. Not set: the width of a flight. */
+  landing?: number;
+  /** Stairs: the half landing at the west (or south) end instead of the east (or north). */
+  flip?: boolean;
+  /** Stairs: the other flight is the one going up. */
+  mirror?: boolean;
 }
 
 /** A design option (Q35): its own stacking, block plan and axon. Spaces, matrix and bubbles are shared. */
@@ -193,6 +210,11 @@ export interface AxonSettings {
   labels: boolean;
   projection: 'iso' | 'planometric';
   show: 'blocks' | 'bubbles';
+  /**
+   * Labels moved by hand: where each sits from the end of its leader, in drawing units, by
+   * "option|show|projection|corner|level|department". Turning the model or changing the drawing starts afresh.
+   */
+  labelAt?: Record<string, [number, number]>;
 }
 
 export interface ProjectInfo {

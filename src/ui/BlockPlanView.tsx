@@ -3,10 +3,12 @@ import { ColoursButton } from './ColoursDialog';
 import { endLabel, RATING_LABEL } from '../model/adjacency';
 import {
   addCore, blockLinks, bounds, CORE_REACH, coresForFloorLinks, DEFAULT_GRID, levelFit, polygonArea, rectangle, snapEdges, snapRect,
-  snapValue, stretchBlock, suggestedFootprint, unplace, type Rect,
-  cornerRadius, roundedArea,
+  snapValue, suggestedFootprint, unplace, type Rect,
+  cornerRadius, roundedArea, roundedOutline,
   insertVertex, moveEdge, moveVertex, outlineProblem, pointInPolygon, proportionBlock, removeVertex, repackTray, reshapeBlock, tidyOutline, turnBlock,
+  alignBlocks, alignedWith, fitStair, snapStretch, STAIR, stairLayout, stairLines,
 } from '../model/blockplan';
+import { blockStoreys, isVoidOnly } from '../model/axon';
 import { activeOption, withOption } from '../model/options';
 import { splitDeptKey } from '../model/project';
 import { summarise } from '../model/stacking';
@@ -22,7 +24,7 @@ import { downloadPng, downloadSvg, FONT, niceMetres, safeName, wrap } from './sv
  * every level. No auto-arrange.
  */
 
-const C = { navy: '#1D3C5E', red: '#C62828', amber: '#E08E0B', desirable: '#4E95CF', avoid: '#8A96A3', ink: '#10263d', sub: '#3c4650' };
+const C = { navy: '#1D3C5E', red: '#C62828', amber: '#E08E0B', desirable: '#4E95CF', avoid: '#8A96A3', ink: '#10263d', sub: '#3c4650', guide: '#d6336c' };
 const m2 = (n: number) => `${Math.round(n).toLocaleString('en-GB')} m²`;
 const len = (n: number) => `${(Math.round(n * 10) / 10).toLocaleString('en-GB')} m`;
 
@@ -48,6 +50,9 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
   const [cursor, setCursor] = useState<Point | null>(null);
   const [view, setView] = useState<View | null>(null);
   const [showLines, setShowLines] = useState(true);
+  /** Edges the dragged block or core lines up with, drawn as guides while dragging. */
+  const [guides, setGuides] = useState<{ xs: number[]; ys: number[] } | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [size, setSize] = useState({ w: 0, h: 0 });
   const boxRef = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
@@ -125,7 +130,7 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
     const rect = svgRef.current!.getBoundingClientRect();
     return { x: (e.clientX - rect.left - v.x) / v.k, y: (v.y - (e.clientY - rect.top)) / v.k };
   };
-  const tol = 8 / v.k;
+  const tol = 10 / v.k;
   const footprints = draft?.footprint ? { ...(option.footprints ?? {}), [level.id]: draft.footprint } : option.footprints;
   const fit = levelFit({ ...option, footprints, blocks: blocks.concat((option.blocks ?? []).filter((b) => b.level !== level.id)), cores }, level.id);
   const links = showLines ? blockLinks(project, { ...option, blocks }, level.id) : [];
@@ -188,15 +193,21 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
     if (d.mode === 'pan') setView({ ...d.v, x: d.v.x + e.clientX - d.sx, y: d.v.y + e.clientY - d.sy });
     else if (d.mode === 'block') {
       const { xs, ys } = snapEdges(option!, level!.id, option!.blocks?.find((b) => b.dept === d.dept && b.level === level!.id));
-      setDraft({ block: snapRect({ ...d.start, x: d.start.x + dx, y: d.start.y + dy }, xs, ys, grid, tol) });
+      const nb = snapRect({ ...d.start, x: d.start.x + dx, y: d.start.y + dy }, xs, ys, grid, tol);
+      setDraft({ block: nb });
+      setGuides(alignedWith(nb, xs, ys));
     } else if (d.mode === 'core') {
       const { xs, ys } = snapEdges(option!, level!.id, option!.cores?.find((c) => c.id === d.id));
-      setDraft({ core: snapRect({ ...d.start, x: d.start.x + dx, y: d.start.y + dy }, xs, ys, grid, tol) });
+      const nc = snapRect({ ...d.start, x: d.start.x + dx, y: d.start.y + dy }, xs, ys, grid, tol);
+      setDraft({ core: nc });
+      setGuides(alignedWith(nc, xs, ys));
     } else if (d.mode === 'edge') {
+      // The dragged side, or the side that follows it, snaps to the edges of the blocks, cores and footprint nearby.
       const p = toModel(e);
       const { xs, ys } = snapEdges(option!, level!.id, option!.blocks?.find((b) => b.dept === d.dept && b.level === level!.id));
-      const to = d.edge === 'e' || d.edge === 'w' ? snapValue(p.x, xs, grid, tol) : snapValue(p.y, ys, grid, tol);
-      setDraft({ block: stretchBlock(d.start, d.edge, to) });
+      const nb = snapStretch(d.start, d.edge, d.edge === 'e' || d.edge === 'w' ? p.x : p.y, xs, ys, grid, tol);
+      setDraft({ block: nb });
+      setGuides(alignedWith(nb, xs, ys));
     } else if (d.mode === 'vertex') {
       // A corner snaps to the grid and lines up with the other corners, so square corners are easy to keep.
       const p = toModel(e);
@@ -225,6 +236,7 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
   function up(e: RPointerEvent) {
     const d = drag.current;
     drag.current = null;
+    setGuides(null);
     if (!d) return;
     if (d.mode === 'draw') {
       if (!d.moved && drawing) addOutlinePoint(snapPoint(toModel(e)));
@@ -301,6 +313,15 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
   const selCore = sel && 'core' in sel ? cores.find((c) => c.id === sel.core) : undefined;
   const selFoot = !!(sel && 'footprint' in sel && footprint && !drawing);
   const startDrawing = () => { setDrawing([]); setSel(null); };
+  function alignLevel() {
+    const r = alignBlocks(option!, level!.id);
+    if (r.moved) edit(() => r.option);
+    setNotice(r.moved ? `Lined up ${r.moved} block${r.moved === 1 ? '' : 's'} on ${level!.name}.` : `Nothing to line up on ${level!.name}: no edges within 1.5 m of each other that could move without overlapping.`);
+    window.setTimeout(() => setNotice(null), 4000);
+  }
+  /** Floor-to-floor height of this level: a stair's risers follow it. */
+  const floorHeight = level.height;
+  const coreRadiusOf = (c: Core) => Math.max(0, Math.min(c.radius ?? 0, c.w / 2, c.h / 2));
   const copyFootprint = () => edit((o) => ({ ...o, footprints: Object.fromEntries(o.levels.map((l) => [l.id, (footprint ?? []).map((p) => ({ ...p }))])) }));
   const broken = links.filter((l) => l.status === 'too-far' || l.status === 'too-close');
   const scale = niceMetres(90 / v.k);
@@ -379,7 +400,11 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
           block={selBlock} core={selCore} level={level.name} colour={colour} planRadius={option.cornerRadius ?? 0}
           footprint={selFoot ? footprint : undefined} levels={option.levels.length} onRedraw={startDrawing} onCopyFootprint={copyFootprint}
           voidArea={selBlock ? (deptOnLevel(selBlock.dept)?.void ?? 0) * summary.spread : 0}
+          storeys={selBlock ? { now: blockStoreys(option, selBlock, deptOnLevel(selBlock.dept), option.levels.indexOf(level)), auto: blockStoreys(option, {}, deptOnLevel(selBlock.dept), option.levels.indexOf(level)), max: option.levels.length - option.levels.indexOf(level), voidOnly: isVoidOnly(deptOnLevel(selBlock.dept)) } : undefined}
+          floorHeight={floorHeight}
           onBlock={saveBlock}
+          onRadiusEverywhere={(r) => edit(({ cornerRadius: _c, ...o }) => ({ ...o, ...(r > 0 ? { cornerRadius: r } : {}), blocks: (o.blocks ?? []).map(({ radius: _r, ...b }) => b) }))}
+          onCoreRadiusEverywhere={(r) => edit((o) => ({ ...o, cores: (o.cores ?? []).map(({ radius: _r, ...c }) => (r > 0 ? { ...c, radius: r } : c)) }))}
           onCore={(c) => edit((o) => ({ ...o, cores: (o.cores ?? []).map((x) => (x.id === c.id ? c : x)) }))}
           onDeleteCore={(id) => { setSel(null); edit((o) => ({ ...o, cores: (o.cores ?? []).filter((x) => x.id !== id) })); }}
         />
@@ -396,6 +421,8 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
           </div>
           <span className="sep" />
           <label className="check"><input type="checkbox" checked={showLines} onChange={(e) => setShowLines(e.target.checked)} /> Adjacency lines</label>
+          <button className="btn small" onClick={alignLevel} disabled={!blocks.some((b) => b.placed)}
+            title="Lines up the placed blocks on this level with each other, the cores and the footprint where they're within 1.5 m, closing small gaps. Blocks are moved, not reshaped.">Align</button>
           <label className="check">Grid
             <select value={grid} onChange={(e) => edit((o) => ({ ...o, grid: Number(e.target.value) }))}>
               {[0.25, 0.5, 1, 1.2, 1.5, 3].map((g) => <option key={g} value={g}>{g} m</option>)}
@@ -415,16 +442,22 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
             Click the corners of the footprint ({drawing.length} so far). Click the first corner, or press Enter, to finish; Esc cancels.
           </p>
         )}
+        {notice && !drawing && <p className="tip" style={{ margin: '0 0 10px' }}>{notice}</p>}
         <div className="stage" ref={boxRef}>
           <svg ref={svgRef} className="bubbles plan" width={size.w} height={size.h} fontFamily={FONT}
             onPointerDown={downBackground} onPointerMove={move} onPointerUp={up} onPointerCancel={() => { drag.current = null; setDraft(null); }}
             style={{ cursor: drawing ? 'crosshair' : undefined }}>
             <Grid v={v} size={size} grid={grid} />
-            {footprint && <polygon points={footprint.map((p) => `${X(p.x)},${Y(p.y)}`).join(' ')} fill="#f3f5f7" stroke={C.sub} strokeWidth={1.5} />}
-            {ghosts.map((b) => (
-              <rect key={`g-${b.dept}`} x={X(b.x)} y={Y(b.y + b.h)} width={b.w * v.k} height={b.h * v.k} rx={cornerRadius(option, b) * v.k} fill="none" stroke="#9aa3ad" strokeDasharray="4 3" strokeWidth={1} pointerEvents="none" />
-            ))}
+            <g id="Footprint">
+              {footprint && <polygon points={footprint.map((p) => `${X(p.x)},${Y(p.y)}`).join(' ')} fill="#f3f5f7" stroke={C.sub} strokeWidth={1.5} />}
+            </g>
+            <g id="Level-below">
+              {ghosts.map((b) => (
+                <rect key={`g-${b.dept}`} x={X(b.x)} y={Y(b.y + b.h)} width={b.w * v.k} height={b.h * v.k} rx={cornerRadius(option, b) * v.k} fill="none" stroke="#9aa3ad" strokeDasharray="4 3" strokeWidth={1} pointerEvents="none" />
+              ))}
+            </g>
             {blocks.some((b) => !b.placed) && <TrayLabel blocks={blocks.filter((b) => !b.placed)} X={X} Y={Y} />}
+            <g id="Blocks">
             {blocks.map((b) => {
               const isSel = selBlock?.dept === b.dept;
               const bad = flagged.has(b.dept);
@@ -441,16 +474,27 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
                 </g>
               );
             })}
-            {cores.map((c) => <CoreShape key={c.id} c={c} X={X} Y={Y} k={v.k} sel={selCore?.id === c.id} onDown={(e) => downCore(e, c)} />)}
-            {links.map((l) => {
-              const a = blocks.find((b) => b.dept === l.a)!, b = blocks.find((x) => x.dept === l.b)!;
-              if (l.rating === 'A' && l.status !== 'too-close') return null;
-              const st = lineStyle(l.rating, l.status);
-              return (
-                <line key={`${l.a}|${l.b}`} x1={X(a.x + a.w / 2)} y1={Y(a.y + a.h / 2)} x2={X(b.x + b.w / 2)} y2={Y(b.y + b.h / 2)}
-                  stroke={st.colour} strokeWidth={st.width} strokeDasharray={st.dash} strokeLinecap="round" opacity={0.85} pointerEvents="none" />
-              );
-            })}
+            </g>
+            <g id="Cores">
+              {cores.map((c) => <CoreShape key={c.id} c={c} X={X} Y={Y} k={v.k} sel={selCore?.id === c.id} onDown={(e) => downCore(e, c)} floorHeight={floorHeight} radius={coreRadiusOf(c)} />)}
+            </g>
+            <g id="Adjacency-lines">
+              {links.map((l) => {
+                const a = blocks.find((b) => b.dept === l.a)!, b = blocks.find((x) => x.dept === l.b)!;
+                if (l.rating === 'A' && l.status !== 'too-close') return null;
+                const st = lineStyle(l.rating, l.status);
+                return (
+                  <line key={`${l.a}|${l.b}`} x1={X(a.x + a.w / 2)} y1={Y(a.y + a.h / 2)} x2={X(b.x + b.w / 2)} y2={Y(b.y + b.h / 2)}
+                    stroke={st.colour} strokeWidth={st.width} strokeDasharray={st.dash} strokeLinecap="round" opacity={0.85} pointerEvents="none" />
+                );
+              })}
+            </g>
+            {guides && (
+              <g data-ui pointerEvents="none" stroke={C.guide} strokeWidth={1} strokeDasharray="5 4">
+                {guides.xs.map((x) => <line key={`gx${x}`} x1={X(x)} y1={0} x2={X(x)} y2={size.h} />)}
+                {guides.ys.map((y) => <line key={`gy${y}`} x1={0} y1={Y(y)} x2={size.w} y2={Y(y)} />)}
+              </g>
+            )}
             {/* In the tray, only the east and south handles: the block keeps its place in the row. */}
             {selBlock && ((selBlock.placed ? ['n', 's', 'e', 'w'] : ['e', 's']) as Edge[]).map((edge) => {
               const b = selBlock;
@@ -541,25 +585,44 @@ function BlockLabel({ b, k, X, Y, voidHere }: { b: Block; k: number; X: (x: numb
   );
 }
 
-function CoreShape({ c, X, Y, k, sel, onDown }: { c: Core; X: (x: number) => number; Y: (y: number) => number; k: number; sel: boolean; onDown: (e: RPointerEvent) => void }) {
+/**
+ * A core. A lift: its shaft with a cross. A stair: a dog-leg, drawn from its floor-to-floor height on this level:
+ * the treads of both flights, the well between them, the floor and half landings, and a walking line with an arrow
+ * up the first flight. The name sits on the floor landing when it fits.
+ */
+function CoreShape({ c, X, Y, k, sel, onDown, floorHeight, radius }: {
+  c: Core; X: (x: number) => number; Y: (y: number) => number; k: number; sel: boolean; onDown: (e: RPointerEvent) => void; floorHeight: number; radius: number;
+}) {
   const x = X(c.x), y = Y(c.y + c.h), w = c.w * k, h = c.h * k;
   const marks = [];
+  let label: { x: number; y: number } | undefined;
   if (c.kind === 'lift') {
-    marks.push(<line key="a" x1={x} y1={y} x2={x + w} y2={y + h} />, <line key="b" x1={x + w} y1={y} x2={x} y2={y + h} />);
+    const inset = Math.min(radius * 0.3, c.w / 4, c.h / 4) * k; // keep the cross inside rounded corners
+    marks.push(<line key="a" x1={x + inset} y1={y + inset} x2={x + w - inset} y2={y + h - inset} />, <line key="b" x1={x + w - inset} y1={y + inset} x2={x + inset} y2={y + h - inset} />);
   } else {
-    const along = w >= h;
-    const n = Math.max(3, Math.floor((along ? c.w : c.h) / 0.6));
-    for (let i = 1; i < n; i++) {
-      const t = i / n;
-      marks.push(along ? <line key={i} x1={x + w * t} y1={y} x2={x + w * t} y2={y + h / 2} /> : <line key={i} x1={x} y1={y + h * t} x2={x + w / 2} y2={y + h * t} />);
-    }
-    marks.push(along ? <line key="m" x1={x} y1={y + h / 2} x2={x + w} y2={y + h / 2} /> : <line key="m" x1={x + w / 2} y1={y} x2={x + w / 2} y2={y + h} />);
+    const s = stairLines(c, floorHeight);
+    s.lines.forEach(([a, b], i) => marks.push(<line key={i} x1={X(a.x)} y1={Y(a.y)} x2={X(b.x)} y2={Y(b.y)} />));
+    const [p, q] = s.walk.map((pt) => [X(pt.x), Y(pt.y)]);
+    const ang = Math.atan2(q[1] - p[1], q[0] - p[0]);
+    const head = Math.min(7, Math.max(3, s.layout.flightWidth * k * 0.35));
+    const wing = (t: number) => `${q[0] - head * Math.cos(ang + t)},${q[1] - head * Math.sin(ang + t)}`;
+    marks.push(
+      <line key="walk" x1={p[0]} y1={p[1]} x2={q[0]} y2={q[1]} strokeDasharray="5 3" />,
+      <polyline key="arrow" points={`${wing(0.5)} ${q[0]},${q[1]} ${wing(-0.5)}`} fill="none" />,
+    );
+    const lw = s.layout.landing * k, sw = (s.layout.alongX ? c.h : c.w) * k;
+    if (Math.min(lw, sw) > 30 && c.name.length * 5.6 < (s.layout.alongX ? lw : sw) - 4) label = { x: X(s.label.x), y: Y(s.label.y) };
   }
+  const outline = radius > 0
+    ? <path d={`M${roundedOutline(c, radius).map((p) => `${X(p.x)},${Y(p.y)}`).join('L')}Z`} fill="#fff" stroke={C.ink} strokeWidth={sel ? 2.5 : 1.5} />
+    : <rect x={x} y={y} width={w} height={h} fill="#fff" stroke={C.ink} strokeWidth={sel ? 2.5 : 1.5} />;
   return (
     <g onPointerDown={onDown} style={{ cursor: 'grab' }}>
-      <rect x={x} y={y} width={w} height={h} fill="#fff" stroke={C.ink} strokeWidth={sel ? 2.5 : 1.5} />
+      {outline}
       <g stroke={C.ink} strokeWidth={0.8} pointerEvents="none">{marks}</g>
-      {w > 34 && <text x={x + w / 2} y={y + h + 12} fontSize={10} textAnchor="middle" fill={C.ink} pointerEvents="none">{c.name}</text>}
+      {label
+        ? <text x={label.x} y={label.y + 3.5} fontSize={10} textAnchor="middle" fill={C.ink} pointerEvents="none">{c.name}</text>
+        : w > 34 && <text x={x + w / 2} y={y + h + 12} fontSize={10} textAnchor="middle" fill={C.ink} pointerEvents="none">{c.name}</text>}
       <title>{`${c.name}: ${len(c.w)} × ${len(c.h)}, on every level`}</title>
     </g>
   );
@@ -638,9 +701,13 @@ function FootprintCard({ option, levelId, drawing, onRect, onDraw, onCopy, onEdi
   );
 }
 
-function SelectedCard({ block, core, footprint, level, levels, colour, planRadius, voidArea, onBlock, onCore, onDeleteCore, onRedraw, onCopyFootprint }: {
+function SelectedCard({ block, core, footprint, level, levels, colour, planRadius, voidArea, storeys, floorHeight, onBlock, onCore, onDeleteCore, onRedraw, onCopyFootprint, onRadiusEverywhere, onCoreRadiusEverywhere }: {
   block?: Block; core?: Core; footprint?: Point[]; level: string; levels: number; colour: Map<string, string>; planRadius: number; voidArea: number;
+  /** The selected block's height in the axon: now, by default (from the stacking), and the most it can be. */
+  storeys?: { now: number; auto: number; max: number; voidOnly: boolean };
+  floorHeight: number;
   onBlock: (b: Block) => void; onCore: (c: Core) => void; onDeleteCore: (id: string) => void; onRedraw: () => void; onCopyFootprint: () => void;
+  onRadiusEverywhere: (r: number) => void; onCoreRadiusEverywhere: (r: number) => void;
 }) {
   if (footprint) {
     const b = bounds(footprint);
@@ -680,8 +747,27 @@ function SelectedCard({ block, core, footprint, level, levels, colour, planRadiu
         </label>
         {(() => {
           const r = cornerRadius({ cornerRadius: planRadius }, block);
-          return r > 0 ? <p className="small-note" style={{ marginTop: 2 }}>Drawn {m2(roundedArea(block.w, block.h, r))} with rounded corners; areas count the full rectangle.{block.radius === undefined ? ' Same radius as the plan (Corners); type one to change just this block.' : ''}</p> : null;
+          const mine = block.radius ?? planRadius;
+          return (
+            <>
+              {r > 0 && <p className="small-note" style={{ marginTop: 2 }}>Drawn {m2(roundedArea(block.w, block.h, r))} with rounded corners; areas count the full rectangle.{block.radius === undefined ? ' Same radius as the plan (Corners); type one to change just this block.' : ''}</p>}
+              <div className="acts" style={{ marginTop: 2 }}>
+                <button className="btn small quiet" onClick={() => onRadiusEverywhere(mine)} title="Sets the plan's corner radius (Corners) to this and clears every block's own radius">
+                  {mine > 0 ? `Use ${mine} m on every block` : 'Square corners on every block'}
+                </button>
+              </div>
+            </>
+          );
         })()}
+        {storeys && levels > 1 && !storeys.voidOnly && (
+          <label className="stat radius-row" title="How tall the block stands in the axon. Auto follows the space heights set in the Stacking tab."><span>Axon height</span>
+            <select value={block.storeys ?? ''} style={{ maxWidth: '62%' }} onChange={(e) => { const n = { ...block }; if (e.target.value === '') delete n.storeys; else n.storeys = Number(e.target.value); onBlock(n); }}>
+              <option value="">Auto: {storeys.auto === 1 ? '1 storey' : `${storeys.auto} storeys`}</option>
+              {Array.from({ length: storeys.max }, (_, i) => i + 1).map((n) => <option key={n} value={n}>{n === 1 ? '1 storey' : `${n} storeys`}</option>)}
+            </select>
+          </label>
+        )}
+        {storeys?.voidOnly && <p className="small-note">All void here: it's over a double-height space below, so the axon cuts it out of this floor's slab.</p>}
         {block.placed && <div className="acts"><button className="btn small quiet" onClick={() => onBlock(unplace(block))}>Back to the tray</button></div>}
         <p className="small-note">
           {block.placed ? 'Drag the handles' : 'Drag the east or south handle'} to change its shape, or type a width or depth;
@@ -691,6 +777,8 @@ function SelectedCard({ block, core, footprint, level, levels, colour, planRadiu
     );
   }
   if (core) {
+    const s = core.kind === 'stair' ? stairLayout(core, floorHeight) : undefined;
+    const mm = (n: number) => `${Math.round(n * 1000)} mm`;
     return (
       <div className="card">
         <h3>Selected</h3>
@@ -701,6 +789,34 @@ function SelectedCard({ block, core, footprint, level, levels, colour, planRadiu
           <input type="number" min={1} step={0.1} value={core.h} aria-label="Core depth, m" onChange={(e) => { const v = Number(e.target.value); if (v > 0.5) onCore({ ...core, h: v }); }} />
           <span style={{ alignSelf: 'center', color: 'var(--mute)' }}>m</span>
         </div>
+        <label className="stat radius-row"><span>Corner radius</span>
+          <span><input className="radius" type="number" min={0} step={0.25} value={core.radius ?? ''} placeholder="0" aria-label="Corner radius of this core, m"
+            onChange={(e) => { const r = Math.max(0, Number(e.target.value) || 0); const { radius: _r, ...rest } = core; onCore(r > 0 ? { ...rest, radius: r } : rest); }} /> m</span>
+        </label>
+        <div className="acts" style={{ marginTop: 2 }}>
+          <button className="btn small quiet" onClick={() => onCoreRadiusEverywhere(core.radius ?? 0)}>{core.radius ? `Use ${core.radius} m on every stair and lift` : 'Square corners on every stair and lift'}</button>
+        </div>
+        {s && (
+          <>
+            <div className="stat"><span>On {level} ({len(floorHeight)} floor to floor)</span><b>{s.risers} risers</b></div>
+            <div className="stat"><span>Flights</span><b>{s.flights[0]} + {s.flights[1]}, {len(s.flightWidth)} wide</b></div>
+            <div className="stat"><span>Riser × going</span><b className={s.tooShort ? 'bad' : ''}>{mm(s.riser)} × {mm(s.going)}</b></div>
+            <label className="stat radius-row"><span>Landings</span>
+              <span><input className="radius" type="number" min={0.9} step={0.1} value={core.landing ?? ''} placeholder={dims(s.flightWidth)} aria-label="Landing depth, m"
+                onChange={(e) => { const t = e.target.value.trim(); const { landing: _l, ...rest } = core; const n = Number(t); onCore(t !== '' && n > 0 ? { ...rest, landing: n } : rest); }} /> m</span>
+            </label>
+            {s.tooShort && <p className="small-note bad">Too short for this floor height: the goings are under {mm(STAIR.minGoing)}. It needs to be {len(s.lengthNeeded)} long.</p>}
+            <div className="acts">
+              <button className="btn small" onClick={() => onCore(fitStair(core, floorHeight))} title={`Lengthens or shortens the stair to suit ${len(floorHeight)} floor to floor, at ${mm(STAIR.minGoing)} goings`}>Fit to floor height</button>
+              <button className="btn small" onClick={() => onCore({ ...core, w: core.h, h: core.w, x: core.x + (core.w - core.h) / 2, y: core.y + (core.h - core.w) / 2 })}>Turn 90°</button>
+            </div>
+            <div className="acts">
+              <button className="btn small quiet" onClick={() => { const { flip, ...rest } = core; onCore(flip ? rest : { ...rest, flip: true }); }} title="The half landing at the other end">Swap ends</button>
+              <button className="btn small quiet" onClick={() => { const { mirror, ...rest } = core; onCore(mirror ? rest : { ...rest, mirror: true }); }} title="The other flight goes up first">Swap flights</button>
+            </div>
+            <p className="small-note">A dog-leg stair: risers of no more than {mm(STAIR.maxRiser)} from each level's floor-to-floor height, in two flights with a half landing. Check it against Approved Document K.</p>
+          </>
+        )}
         <div className="acts">
           <button className="btn small" onClick={() => { const name = window.prompt('Name', core.name)?.trim(); if (name) onCore({ ...core, name }); }}>Rename</button>
           <button className="btn small danger" onClick={() => onDeleteCore(core.id)}>Delete</button>
@@ -719,21 +835,29 @@ const dims = (n: number) => String(Math.round(n * 10) / 10);
 function BlockShape({ block, onBlock }: { block: Block; onBlock: (b: Block) => void }) {
   const [w, setW] = useState(dims(block.w));
   const [d, setD] = useState(dims(block.h));
-  useEffect(() => { setW(dims(block.w)); setD(dims(block.h)); }, [block.dept, block.w, block.h]);
+  /** The field being typed in keeps what's typed; the other one follows the block as it changes. */
+  const [typing, setTyping] = useState<'w' | 'd' | null>(null);
+  useEffect(() => {
+    if (typing !== 'w') setW(dims(block.w));
+    if (typing !== 'd') setD(dims(block.h));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [block.dept, block.w, block.h]);
   const area = block.w * block.h;
   const ratio = Math.max(block.w, block.h) / Math.min(block.w, block.h);
-  const commitW = () => { const n = Number(w); if (n > 0 && Math.abs(n - block.w) > 0.01) onBlock(reshapeBlock(block, n)); else setW(dims(block.w)); };
-  const commitD = () => { const n = Number(d); if (n > 0 && Math.abs(n - block.h) > 0.01) onBlock(reshapeBlock(block, area / n)); else setD(dims(block.h)); };
-  const onEnter = (commit: () => void) => (e: RKeyboardEvent) => { if (e.key === 'Enter') commit(); };
+  // Live: the block changes as the number is typed or stepped, once it's a usable size.
+  const liveW = (t: string) => { setW(t); const n = Number(t); if (n >= 1 && Math.abs(n - block.w) > 0.005) onBlock(reshapeBlock(block, n)); };
+  const liveD = (t: string) => { setD(t); const n = Number(t); if (n >= 1 && Math.abs(n - block.h) > 0.005) onBlock(reshapeBlock(block, area / n)); };
+  const done = () => { setTyping(null); setW(dims(block.w)); setD(dims(block.h)); };
+  const onEnter = (e: RKeyboardEvent) => { if (e.key === 'Enter') done(); };
   return (
     <>
       <div className="stat shape-row"><span title="Width east–west × depth north–south">Size</span>
         <span>
           <input type="number" min={1} step={0.5} value={w} aria-label="Width, east–west, m" title="East–west. The depth follows, keeping the area."
-            onChange={(e) => setW(e.target.value)} onBlur={commitW} onKeyDown={onEnter(commitW)} />
+            onFocus={() => setTyping('w')} onChange={(e) => liveW(e.target.value)} onBlur={done} onKeyDown={onEnter} />
           {' × '}
           <input type="number" min={1} step={0.5} value={d} aria-label="Depth, north–south, m" title="North–south. The width follows, keeping the area."
-            onChange={(e) => setD(e.target.value)} onBlur={commitD} onKeyDown={onEnter(commitD)} /> m
+            onFocus={() => setTyping('d')} onChange={(e) => liveD(e.target.value)} onBlur={done} onKeyDown={onEnter} /> m
         </span>
       </div>
       <div className="stat"><span>Proportion</span><b>1 : {(Math.round(ratio * 100) / 100).toLocaleString('en-GB')}</b></div>

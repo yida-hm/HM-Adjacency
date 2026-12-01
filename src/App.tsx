@@ -6,6 +6,7 @@ import { parseProject, projectFileName, serializeProject } from './io/projectFil
 import { compareRevisions, mergeBrief, type MergeReport } from './model/briefMerge';
 import { mergeRevit } from './model/revitMerge';
 import { readRevitRooms } from './io/revitRooms';
+import { readRevitSchedule } from './io/revitSchedule';
 import type { GeneratorInputs, GeneratorResult } from './model/generator';
 import { createProject, touch } from './model/project';
 import { useProjectStore } from './state/store';
@@ -93,10 +94,12 @@ export function App() {
 
   async function importRevit() {
     setMenu(false);
-    const file = await pickFile('.json,application/json');
+    const file = await pickFile('.json,.csv,.txt,application/json,text/csv,text/plain');
     if (!file) return;
     try {
-      const rooms = readRevitRooms(await file.text(), file.name);
+      // A rooms export (JSON) from the HML Tools button, or a room schedule exported from Revit as delimited text.
+      const text = await file.text();
+      const rooms = /^﻿?\s*\{/.test(text) ? readRevitRooms(text, file.name) : readRevitSchedule(text, file.name, new Date(file.lastModified));
       if (rooms.spaces.length === 0) {
         setToast({ text: `"${file.name}" has no rooms to bring in.`, error: true });
         return;
@@ -174,7 +177,7 @@ export function App() {
               <button role="menuitem" onClick={importBrief}><b>HM Brief…</b><small>An *HM-Brief-Bnn.xlsx file. Re-import a new revision at any time.</small></button>
               <button role="menuitem" onClick={() => { setMenu(false); dispatch({ type: 'addSpace', department: '' }); }}><b>Type spaces in</b><small>For Stages 0–1, before there's a brief.</small></button>
               <button role="menuitem" onClick={() => { setMenu(false); setGenerator(true); }}><b>Generate from BB103…</b><small>Areas from pupil numbers, rooms from DfE's 2026 models.</small></button>
-              <button role="menuitem" onClick={importRevit}><b>Rooms from Revit…</b><small>A file from the Rooms to Adjacency button (Accommodation panel). Rooms come in as Existing.</small></button>
+              <button role="menuitem" onClick={importRevit}><b>Rooms from Revit…</b><small>A file from the Rooms to Adjacency button (Accommodation panel), or a room schedule exported from Revit (.csv or .txt). Rooms come in as Existing.</small></button>
             </div>
           )}
         </div>

@@ -333,6 +333,84 @@ export function snapRect<T extends Rect>(r: T, xs: number[], ys: number[], grid:
   return { ...r, x: round(pick(r.x, r.w, xs)), y: round(pick(r.y, r.h, ys)) };
 }
 
+/**
+ * Stretches a block by one edge (keeping its area, as stretchBlock), snapping so that either the edge being dragged
+ * or the side that follows it (the south side for an east or west edge, the east side for a north or south edge)
+ * lines up with another edge, whichever is nearer; else the dragged edge goes to the grid.
+ */
+export function snapStretch<T extends Rect>(b: T, edge: 'n' | 's' | 'e' | 'w', to: number, xs: number[], ys: number[], grid: number, tol: number): T {
+  const area = b.w * b.h;
+  const top = b.y + b.h, right = b.x + b.w;
+  const across = edge === 'e' || edge === 'w';
+  const own = across ? xs : ys;
+  // Where the dragged edge would be for the following side to sit on each of the other edges.
+  const follow = (across ? ys : xs).map((v) => {
+    if (across) { const h = top - v; if (h <= 0) return NaN; const w = area / h; return edge === 'e' ? b.x + w : right - w; }
+    const w = v - b.x; if (w <= 0) return NaN; const h = area / w; return edge === 'n' ? b.y + h : top - h;
+  });
+  let best: number | undefined, dist = tol;
+  for (const v of [...own, ...follow]) if (Number.isFinite(v) && Math.abs(v - to) < dist) { best = v; dist = Math.abs(v - to); }
+  return stretchBlock(b, edge, best ?? Math.round(to / grid) * grid);
+}
+
+/** The other edges a rectangle's sides sit on (to 1 mm), to draw as guides while it's dragged. */
+export function alignedWith(r: Rect, xs: number[], ys: number[]): { xs: number[]; ys: number[] } {
+  const on = (v: number, list: number[]) => list.some((e) => Math.abs(e - v) < 1e-3);
+  return { xs: [r.x, r.x + r.w].filter((v) => on(v, xs)), ys: [r.y, r.y + r.h].filter((v) => on(v, ys)) };
+}
+
+/**
+ * Tidies the placed blocks on a level (moving them, never changing their shape): working out from the south-west,
+ * each block's sides are lined up with the nearest edge of the footprint, a core or a block already tidied, when
+ * one is within `tol` metres, which also closes small gaps between neighbours. A move that would make a block
+ * overlap another, or leave the footprint, is skipped.
+ */
+export function alignBlocks(option: DesignOption, level: string, tol = 1.5): { option: DesignOption; moved: number } {
+  const fp = option.footprints?.[level];
+  const cores = option.cores ?? [];
+  const fixedX: number[] = [], fixedY: number[] = [];
+  for (const p of fp ?? []) { fixedX.push(p.x); fixedY.push(p.y); }
+  for (const c of cores) { fixedX.push(c.x, c.x + c.w); fixedY.push(c.y, c.y + c.h); }
+  const done: Rect[] = [...cores];
+  const placed = (option.blocks ?? []).filter((b) => b.level === level && b.placed).sort((a, b) => a.x + a.y - (b.x + b.y));
+  const out = new Map<Block, Block>();
+  let moved = 0;
+  const overlap = (r: Rect) => done.reduce((s, d) => s + overlapArea(r, d), 0);
+  const leaves = (r: Rect, before: Rect) => !!fp && rectInPolygon(before, fp) && !rectInPolygon(r, fp);
+  /**
+   * The best place along one axis: of the positions within `tol` that put a side on an edge, the one leaving the
+   * least overlap with what's already tidied, then the nearest. Staying put counts, so nothing gets worse.
+   */
+  const best = (r: Block, axis: 'x' | 'y', edges: number[]): number => {
+    const lo = r[axis], size = axis === 'x' ? r.w : r.h;
+    let pick = lo, score = overlap(r) * 1000 + tol;
+    for (const e of edges) {
+      for (const v of [e, e - size]) {
+        const dist = Math.abs(v - lo);
+        if (dist >= tol) continue;
+        const moved = { ...r, [axis]: v };
+        if (leaves(moved, r)) continue;
+        const s = overlap(moved) * 1000 + dist;
+        if (s < score - 1e-9) { pick = v; score = s; }
+      }
+    }
+    return round(pick);
+  };
+  for (const b of placed) {
+    let r: Block = b;
+    // x, then y, then x again, so a block can slide clear on one axis before settling on the other
+    for (const axis of ['x', 'y', 'x'] as const) {
+      const v = best(r, axis, axis === 'x' ? fixedX : fixedY);
+      if (v !== r[axis]) r = { ...r, [axis]: v };
+    }
+    if (r !== b) { out.set(b, r); moved++; }
+    done.push(r);
+    fixedX.push(r.x, r.x + r.w); fixedY.push(r.y, r.y + r.h);
+  }
+  if (!moved) return { option, moved };
+  return { option: { ...option, blocks: (option.blocks ?? []).map((b) => out.get(b) ?? b) }, moved };
+}
+
 /** Edges on a level to snap to: blocks (other than `except`), cores and footprint corners. */
 export function snapEdges(option: DesignOption, level: string, except?: Rect): { xs: number[]; ys: number[] } {
   const xs: number[] = [], ys: number[] = [];
@@ -359,6 +437,84 @@ export function addCore(option: DesignOption, kind: Core['kind']): DesignOption 
     y: round(Math.round((fb.y + fb.h / 2 - size.h / 2) / DEFAULT_GRID) * DEFAULT_GRID),
   };
   return { ...option, cores: [...cores, core] };
+}
+
+/** A school stair (to be checked against Approved Document K): risers no more than 170 mm, goings at least 280 mm. */
+export const STAIR = { maxRiser: 0.17, minGoing: 0.28, well: 0.1 };
+
+export interface StairLayout {
+  /** Along the long side: true when the flights run east–west. */
+  alongX: boolean;
+  risers: number;
+  /** Risers in the first and second flight. */
+  flights: [number, number];
+  riser: number;
+  /** Tread depth, from the length left between the landings. */
+  going: number;
+  flightWidth: number;
+  landing: number;
+  /** The stair can't fit this floor height in its length: the goings would be under the minimum. */
+  tooShort: boolean;
+  /** Length a stair of this width needs for this floor height, at the minimum going. */
+  lengthNeeded: number;
+}
+
+/**
+ * A dog-leg stair in a core: two flights side by side along the long side, a floor landing at one end and a half
+ * landing at the other. The risers follow the floor-to-floor height; the going is what the length leaves.
+ */
+export function stairLayout(c: Pick<Core, 'w' | 'h' | 'landing'>, floorHeight: number): StairLayout {
+  const alongX = c.w >= c.h;
+  const long = alongX ? c.w : c.h, short = alongX ? c.h : c.w;
+  const flightWidth = Math.max(0.3, (short - STAIR.well) / 2);
+  const landing = Math.min(c.landing ?? flightWidth, long / 3);
+  const risers = Math.max(2, Math.ceil(floorHeight / STAIR.maxRiser - 1e-9));
+  const flights: [number, number] = [Math.ceil(risers / 2), Math.floor(risers / 2)];
+  const treads = Math.max(1, flights[0] - 1);
+  const going = (long - 2 * landing) / treads;
+  const lengthNeeded = 2 * (c.landing ?? flightWidth) + treads * STAIR.minGoing;
+  return { alongX, risers, flights, riser: floorHeight / risers, going, flightWidth, landing, tooShort: going < STAIR.minGoing - 1e-6, lengthNeeded };
+}
+
+/** A stair core lengthened (or shortened) to what its width needs for this floor height, keeping its centre. */
+export function fitStair(c: Core, floorHeight: number): Core {
+  const s = stairLayout(c, floorHeight);
+  const need = Math.ceil(s.lengthNeeded * 10) / 10;
+  return s.alongX
+    ? { ...c, x: round(c.x + (c.w - need) / 2), w: round(need) }
+    : { ...c, y: round(c.y + (c.h - need) / 2), h: round(need) };
+}
+
+/**
+ * The lines of a stair's plan symbol, in plan metres: the landings' edges, the well, the treads of both flights,
+ * and the walking line up the first flight (its last point is the arrow's tip).
+ */
+export function stairLines(c: Core, floorHeight: number): { lines: [Point, Point][]; walk: Point[]; label: Point; layout: StairLayout } {
+  const s = stairLayout(c, floorHeight);
+  const long = s.alongX ? c.w : c.h, short = s.alongX ? c.h : c.w;
+  // Work in (u along the long side, v across), with the half landing at the far end (u = long) unless flipped.
+  const at = (u: number, v: number): Point => {
+    const uu = c.flip ? long - u : u;
+    const vv = c.mirror ? short - v : v;
+    return s.alongX ? { x: c.x + uu, y: c.y + vv } : { x: c.x + vv, y: c.y + uu };
+  };
+  const u0 = s.landing, u1 = long - s.landing;
+  const lines: [Point, Point][] = [];
+  lines.push([at(u0, 0), at(u0, short)], [at(u1, 0), at(u1, short)]);
+  // the well between the flights
+  const v1 = s.flightWidth, v2 = short - s.flightWidth;
+  lines.push([at(u0, v1), at(u1, v1)]);
+  if (v2 - v1 > 0.02) lines.push([at(u0, v2), at(u1, v2)]);
+  const treads = Math.max(1, s.flights[0] - 1);
+  const step = (u1 - u0) / treads;
+  for (let i = 1; i < treads; i++) {
+    const u = u0 + i * step;
+    lines.push([at(u, 0), at(u, v1)], [at(u, v2), at(u, short)]);
+  }
+  // up the first flight (v from 0 to v1) towards the half landing
+  const mid = v1 / 2;
+  const walk = [at(u0 - s.landing * 0.35, mid), at(u1 + s.landing * 0.3, mid)];
+  return { lines, walk, label: at(s.landing / 2, short / 2), layout: s };
 }
 
 // ---- fit and rules ----

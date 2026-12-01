@@ -1,7 +1,7 @@
 import type { Simulation } from 'd3-force';
 import { ColoursButton } from './ColoursDialog';
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type PointerEvent } from 'react';
-import { download } from '../io/browserFiles';
+import { downloadPng as savePng, downloadSvg as saveSvg } from './svgExport';
 import { endLabel, RATING_LABEL, refId } from '../model/adjacency';
 import {
   AVOID_MIN_GAP, buildGraph, checkLinks, createSimulation, ESSENTIAL_MAX_GAP, freshLayout, HULL_PAD, needsSettle, outline,
@@ -21,6 +21,7 @@ const FONT = '"HK Grotesk Pro", "Hanken Grotesk", "Segoe UI", Arial, sans-serif'
 const m2 = (n: number) => `${Math.round(n).toLocaleString('en-GB')} m²`;
 
 type View = { k: number; x: number; y: number };
+const LINES_KEY = 'hm-adjacency-bubble-lines';
 type Selection = { node: EndRef } | { link: string } | null;
 type Drag =
   | { mode: 'node'; node: BubbleNode; sx: number; sy: number; ox: number; oy: number; moved: boolean }
@@ -36,6 +37,12 @@ export function BubblesView({ project, dispatch, onError }: Props) {
   const [fresh, setFresh] = useState(0);
   const [sel, setSel] = useState<Selection>(null);
   const [showAvoid, setShowAvoid] = useState(false);
+  // Adjacency lines over the bubbles (easier to see) or under them; remembered in this browser.
+  const [linesOnTop, setLinesOnTopState] = useState(() => localStorage.getItem(LINES_KEY) !== 'under');
+  const setLinesOnTop = (on: boolean) => {
+    setLinesOnTopState(on);
+    try { if (on) localStorage.removeItem(LINES_KEY); else localStorage.setItem(LINES_KEY, 'under'); } catch { /* not kept */ }
+  };
   const [view, setView] = useState<View | null>(null);
   const [size, setSize] = useState({ w: 0, h: 0 });
   const [, setFrame] = useState(0);
@@ -179,45 +186,12 @@ export function BubblesView({ project, dispatch, onError }: Props) {
 
   // ---- downloads ----
   const fileBase = `${(project.info.name || 'Untitled project').replace(/[\\/:*?"<>|]+/g, '-').trim()} - bubble diagram`;
-  function exportSvg(): string {
-    const el = svgRef.current!.cloneNode(true) as SVGSVGElement;
-    el.querySelectorAll('[data-ui]').forEach((x) => x.remove());
-    el.querySelectorAll('[data-dim]').forEach((x) => x.removeAttribute('opacity'));
-    const ns = 'http://www.w3.org/2000/svg';
-    el.setAttribute('xmlns', ns);
-    el.setAttribute('viewBox', `0 0 ${size.w} ${size.h}`);
-    const bg = document.createElementNS(ns, 'rect');
-    bg.setAttribute('width', String(size.w)); bg.setAttribute('height', String(size.h)); bg.setAttribute('fill', '#fff');
-    el.insertBefore(bg, el.firstChild);
-    const title = document.createElementNS(ns, 'text');
-    title.setAttribute('x', '16'); title.setAttribute('y', '26'); title.setAttribute('font-size', '15');
-    title.setAttribute('font-weight', '600'); title.setAttribute('fill', C.navy);
-    title.textContent = `${project.info.name} · Bubble diagram`;
-    el.appendChild(title);
-    return new XMLSerializer().serializeToString(el);
-  }
+  const exportTitle = `${project.info.name} · Bubble diagram`;
   function downloadSvg() {
-    try { download(`${fileBase}.svg`, exportSvg(), 'image/svg+xml'); } catch (e) { onError(e); }
+    try { saveSvg(svgRef.current!, size.w, size.h, exportTitle, fileBase); } catch (e) { onError(e); }
   }
   async function downloadPng() {
-    try {
-      const url = URL.createObjectURL(new Blob([exportSvg()], { type: 'image/svg+xml' }));
-      const img = new Image();
-      await new Promise<void>((resolve, reject) => {
-        img.onload = () => resolve();
-        img.onerror = () => reject(new Error('The diagram could not be drawn as a picture.'));
-        img.src = url;
-      });
-      const canvas = document.createElement('canvas');
-      canvas.width = size.w * 2; canvas.height = size.h * 2;
-      const ctx = canvas.getContext('2d')!;
-      ctx.scale(2, 2);
-      ctx.drawImage(img, 0, 0, size.w, size.h);
-      URL.revokeObjectURL(url);
-      const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
-      if (!blob) throw new Error('The picture could not be made.');
-      download(`${fileBase}.png`, blob);
-    } catch (e) { onError(e); }
+    try { await savePng(svgRef.current!, size.w, size.h, exportTitle, fileBase); } catch (e) { onError(e); }
   }
 
   // ---- what to draw ----
@@ -237,6 +211,24 @@ export function BubblesView({ project, dispatch, onError }: Props) {
   const counts: Record<Rating, number> = { E: 0, D: 0, A: 0 };
   for (const c of checks) counts[c.link.rating]++;
   const scale = niceMetres(90 / v.k);
+  const shownLines = checks
+    .filter((c) => !(c.link.rating === 'A' && c.status !== 'too-close' && !showAvoid))
+    .map((c) => ({ c, at: { x1: X(c.from.x), y1: Y(c.from.y), x2: X(c.to.x), y2: Y(c.to.y) } }));
+  // Over the bubbles, each line gets a thin white edge so it reads against any colour.
+  const lineLayer = (
+    <g id="Adjacency-lines" pointerEvents="none">
+      {shownLines.map(({ c, at }) => {
+        const st = lineStyle(c.link.rating, c.status);
+        const dim = !related(c);
+        return (
+          <g key={c.link.key} opacity={dim ? 0.15 : 1} data-dim={dim || undefined}>
+            {linesOnTop && <line {...at} stroke="#fff" strokeWidth={st.width + 2.5} strokeDasharray={st.dash} strokeLinecap="round" opacity={0.85} />}
+            <line {...at} stroke={st.colour} strokeWidth={st.width} strokeDasharray={st.dash} strokeLinecap="round" />
+          </g>
+        );
+      })}
+    </g>
+  );
 
   return (
     <div className="body">
@@ -252,6 +244,9 @@ export function BubblesView({ project, dispatch, onError }: Props) {
           </div>
           <label className="check" style={{ marginTop: 8 }}>
             <input type="checkbox" checked={showAvoid} onChange={(e) => setShowAvoid(e.target.checked)} /> Show every Avoid pair
+          </label>
+          <label className="check">
+            <input type="checkbox" checked={linesOnTop} onChange={(e) => setLinesOnTop(e.target.checked)} /> Lines over the bubbles
           </label>
           <p className="small-note">
             Bubble areas are to scale. Red: an Essential pair more than {ESSENTIAL_MAX_GAP} m apart, edge to edge. Amber: an Avoid
@@ -341,33 +336,34 @@ export function BubblesView({ project, dispatch, onError }: Props) {
             ref={svgRef} className="bubbles" width={size.w} height={size.h} fontFamily={FONT}
             onPointerDown={(e) => downBackground(e)} onPointerMove={move} onPointerUp={up} onPointerCancel={up}
           >
-            {groups.map((g) => <Hull key={g.id} shape={g} X={X} Y={Y} k={v.k} onDown={(e) => downBackground(e, refId(g.id))} />)}
-            {checks.map((c) => {
-              const { link: l, status } = c;
-              if (l.rating === 'A' && status !== 'too-close' && !showAvoid) return null;
-              const st = lineStyle(l.rating, status);
-              const dim = !related(c);
-              const at = { x1: X(c.from.x), y1: Y(c.from.y), x2: X(c.to.x), y2: Y(c.to.y) };
-              return (
-                <g key={l.key} opacity={dim ? 0.15 : 1} data-dim={dim || undefined}>
-                  <line {...at} stroke={st.colour} strokeWidth={st.width} strokeDasharray={st.dash} strokeLinecap="round" />
-                  <line {...at} data-ui stroke="transparent" strokeWidth={12} style={{ cursor: 'pointer' }}
-                    onPointerDown={(e) => { e.stopPropagation(); setSel({ link: l.key }); }}>
-                    <title>{`${label(l.a)} ↔ ${label(l.b)}: ${RATING_LABEL[l.rating]}, ${gapText(c.gap)}`}</title>
-                  </line>
+            <g id="Department-outlines">
+              {groups.map((g) => <Hull key={g.id} shape={g} X={X} Y={Y} k={v.k} onDown={(e) => downBackground(e, refId(g.id))} />)}
+            </g>
+            {/* Lines are picked here, under the bubbles, so they never get in the way of dragging a bubble. */}
+            <g data-ui>
+              {shownLines.map(({ c, at }) => (
+                <line key={c.link.key} {...at} stroke="transparent" strokeWidth={12} style={{ cursor: 'pointer' }}
+                  onPointerDown={(e) => { e.stopPropagation(); setSel({ link: c.link.key }); }}>
+                  <title>{`${label(c.link.a)} ↔ ${label(c.link.b)}: ${RATING_LABEL[c.link.rating]}, ${gapText(c.gap)}`}</title>
+                </line>
+              ))}
+            </g>
+            {!linesOnTop && lineLayer}
+            <g id="Bubbles">
+              {graph.nodes.map((n) => (
+                <g key={n.id} onPointerDown={(e) => downNode(e, n)} style={{ cursor: 'grab' }}>
+                  <circle
+                    cx={X(n.x)} cy={Y(n.y)} r={n.r * v.k} fill={n.colour} fillOpacity={n.kind === 'dept' ? 0.9 : 0.85}
+                    stroke={n.existing ? C.ink : '#fff'} strokeWidth={n.existing ? 1.5 : 1.2} strokeDasharray={n.existing ? '4 3' : undefined}
+                  />
+                  <title>{nodeTip(n)}</title>
                 </g>
-              );
-            })}
-            {graph.nodes.map((n) => (
-              <g key={n.id} onPointerDown={(e) => downNode(e, n)} style={{ cursor: 'grab' }}>
-                <circle
-                  cx={X(n.x)} cy={Y(n.y)} r={n.r * v.k} fill={n.colour} fillOpacity={n.kind === 'dept' ? 0.9 : 0.85}
-                  stroke={n.existing ? C.ink : '#fff'} strokeWidth={n.existing ? 1.5 : 1.2} strokeDasharray={n.existing ? '4 3' : undefined}
-                />
-                <BubbleLabel n={n} r={n.r * v.k} cx={X(n.x)} cy={Y(n.y)} />
-                <title>{nodeTip(n)}</title>
-              </g>
-            ))}
+              ))}
+            </g>
+            {linesOnTop && lineLayer}
+            <g id="Bubble-labels">
+              {graph.nodes.map((n) => <BubbleLabel key={n.id} n={n} r={n.r * v.k} cx={X(n.x)} cy={Y(n.y)} />)}
+            </g>
             {pinned.map((n) => (
               <circle key={`pin-${n.id}`} data-ui cx={X(n.x)} cy={Y(n.y) - n.r * v.k} r={4} fill="#fff" stroke={C.navy} strokeWidth={1.5} pointerEvents="none" />
             ))}

@@ -14,7 +14,7 @@ The stages are built in order, each one fully before the next.
 
 | Stage | State |
 |---|---|
-| **1. Spaces** | **Built.** HM Brief import (with re-import of new revisions), typed-in spaces, the BB103 generator, rooms from Revit (re-import of newer exports), department colours, save/open and browser autosave. The Revit half, the *Rooms to Adjacency* button, is being built in HML-Tools. |
+| **1. Spaces** | **Built.** HM Brief import (with re-import of new revisions), typed-in spaces, the BB103 generator, rooms from Revit (re-import of newer exports; the HML Tools button's file or a room schedule exported as .csv/.txt), department colours, save/open and browser autosave. The Revit half, the *Rooms to Adjacency* button, is being built in HML-Tools. |
 | **2. Matrix** | **Built.** Half-matrix with departments expanding to spaces, four ratings, space-level links rolled up onto collapsed departments (Avoid kept visible, disagreements outlined), suggestions from the brief's adjacency text, DfE-based draft presets for primary and secondary, practice presets opened from a file, and saving a matrix as a preset. |
 | **3. Bubbles** | **Built.** To-scale force layout of department bubbles that open into their spaces, Essential pulling and Avoid pushing, drag to pin, broken rules flagged red or amber and listed, zoom and pan, SVG and PNG downloads. The layout is saved in the project file. |
 | **4. Stacking** | **Built.** Design options A, B, C…; levels with floor-to-floor heights; departments dragged between floors, space lines moved or split; double-height spaces leaving a void; net-to-gross factor with presets; Essential pairs between floors listed. |
@@ -72,6 +72,7 @@ src/data/
 src/io/          files in and out
   hmBrief.ts     reads an HM Brief .xlsx (template v1.1, Schedule + Info sheets) with SheetJS
   revitRooms.ts  reads a Revit rooms export (docs/formats/revit-rooms.md)
+  revitSchedule.ts reads a room schedule exported from Revit as .csv/.txt (docs/formats/revit-schedule.md)
   projectFile.ts the project file (save/open; also what the Revit button will read)
   browserFiles.ts downloads and the file picker
 src/state/       the open project, autosaved to the browser on every change
@@ -135,7 +136,9 @@ python -I tools/extract_dfe_models.py <Schedule_of_Spaces.xlsx> src/data/dfeMode
 - **Links**: each matrix entry is drawn between whatever is on show at its two ends, so a space-level link joins
   the department bubbles while they're closed and the spaces once they're open. Where several entries land on one
   pair, a positive rating beats Avoid, as in the matrix. Essential is a solid navy line, Desirable dashed blue;
-  Avoid lines are drawn only when broken, unless *Show every Avoid pair* is ticked.
+  Avoid lines are drawn only when broken, unless *Show every Avoid pair* is ticked. *Lines over the bubbles* (on by
+  default, remembered in the browser) draws the lines on top with a thin white edge, the names on top of them;
+  untick it to put the lines underneath.
 - **Layout** (Q13): d3-force. Essential pulls the closest pair of bubbles to 1 m apart, Desirable more gently to
   3 m, Avoid pushes out to 12 m, and bubbles don't overlap. An opened department moves as one. Dragging a bubble
   pins it; *Unpin all* lets them go, *Shake* runs the layout again from where things are, and *Start again* lays
@@ -146,7 +149,8 @@ python -I tools/extract_dfe_models.py <Schedule_of_Spaces.xlsx> src/data/dfeMode
   others, say); the list shows what's left to sort by hand.
 - **Saved** in the project file (`bubbles`), with a fingerprint of the bubbles and links: when the matrix or the
   spaces change, the layout settles again from where it was when you next open the tab.
-- **Downloads**: SVG and PNG (twice screen resolution) of the current view, with the project name as a title.
+- **Downloads**: SVG and PNG (twice screen resolution) of the current view, with the project name as a title. See
+  [Downloads and Illustrator](#downloads-and-illustrator).
 
 ## Options and stacking
 
@@ -159,7 +163,8 @@ python -I tools/extract_dfe_models.py <Schedule_of_Spaces.xlsx> src/data/dfeMode
   bottom one. Drag a department to another floor to move all its rooms there; click it to move or split single
   space lines ("12 of 24 here").
 - **Double-height spaces** (Q28): a space line can rise through several storeys, leaving a void above. The void is
-  part of the department's block upstairs but not floor area.
+  part of the department's block upstairs but not floor area. The axon draws the block that tall and cuts a
+  department's all-void block out of the slab above (see [The axon](#the-axon)).
 - **Net to gross** (Q34, Q42): one factor per project, 1.45 by default or the BB103 generator's suggestion, with
   presets (BB103 minimum primary 1.42 / secondary 1.40, 2026 DfE models 1.50). Non-net rooms from the generator
   (toilets, kitchens) are inside the allowance: the factor is spread over all rooms so the gross is still net ×
@@ -173,16 +178,26 @@ python -I tools/extract_dfe_models.py <Schedule_of_Spaces.xlsx> src/data/dfeMode
   grossed up. They follow the stacking: when the area changes a block keeps its proportions and centre.
 - **Tray**: blocks not yet placed wait east of the footprint and are drawn faint; drag them in. *Back to the tray*
   takes one out again. When a waiting block changes shape, the tray is laid out again so none overlap.
-- **Moving and stretching** (Q27): drag to move; the four edge handles stretch a block keeping its area. Edges snap
-  to other blocks, cores and footprint corners within 8 pixels, otherwise to the grid (0.5 m by default). No
-  auto-arrange.
+- **Moving and stretching** (Q27): drag to move; the four edge handles stretch a block keeping its area. A moved
+  block's sides snap to the edges of other placed blocks, cores and the footprint's corners within 10 pixels,
+  otherwise to the grid (0.5 m by default). When stretching, either the edge being dragged or the side that follows
+  it (the south side for an east or west handle, the east side for a north or south one) snaps, whichever is
+  nearer, so a block can be stretched until its other side lines up with its neighbour. Pink dashed guides show the
+  edges it's lined up with while dragging.
+- **Align** (toolbar): tidies the placed blocks on the level shown. Working out from the south-west, each block is
+  moved (never reshaped) so its sides sit on the nearest edge of the footprint, a core or a block already tidied,
+  when one is within 1.5 m, which also closes small gaps. It prefers a position that clears an overlap, and skips a
+  move that would overlap another block or leave the footprint. No auto-arrange beyond that.
 - **Shape**: a block's proportions can be changed before it's placed too. In the tray it has east and south handles
-  (its north-west corner stays put). The Selected card takes a typed width or depth (the other follows, keeping the
-  area), has proportion buttons (1:1, 4:3, 3:2, 2:1, 3:1, long side to short, the way the block runs now) and
-  *Turn 90°*. A placed block reshapes about its centre.
+  (its north-west corner stays put). The Selected card takes a typed width or depth, applied as it's typed (the other
+  follows, keeping the area), has proportion buttons (1:1, 4:3, 3:2, 2:1, 3:1, long side to short, the way the block
+  runs now) and *Turn 90°*. A placed block reshapes about its centre.
 - **Rounded corners**: *Corners* (toolbar) sets a radius for every block of the option; a block's own radius (Selected
-  card) overrides it. Drawn in the plan, the axon and downloads; areas, fit and rules still use the full rectangle,
-  and the Revit button makes rectangles.
+  card) overrides it, and *Use … m on every block* makes it the plan's radius and clears the others. Drawn in the
+  plan, the axon and downloads; areas, fit and rules still use the full rectangle, and the Revit button makes
+  rectangles.
+- **Axon height**: a block stands as tall as the tallest space in it on that level (*Height* in the Stacking tab);
+  the Selected card's *Axon height* overrides it (*Auto*, 1 storey, 2 storeys…).
 - **Footprint** (Q27): a rectangle typed in, or an outline drawn corner by corner, per level or copied to every
   level. A first footprint is sized for the largest level. Site outline import is for later.
 - **Reshaping the footprint**: click it (or *Reshape on the plan*) to show its corners. Drag a corner to move it;
@@ -191,7 +206,16 @@ python -I tools/extract_dfe_models.py <Schedule_of_Spaces.xlsx> src/data/dfeMode
   up with the other corners, so an L or a notch keeps square corners. An outline that would cross itself, or lose its
   area, is put back. Changes are for the level shown; *Copy to every level* repeats it.
 - **Cores** (Q34): stairs (6.6 × 3.0 m) and lifts (2.5 × 2.5 m), the same on every level, counted in gross. The
-  level's fit is footprint against blocks + cores.
+  level's fit is footprint against blocks + cores. Either can have rounded corners (Selected card), and *Use … m on
+  every stair and lift* gives them all the same radius.
+- **Stairs** are drawn as a dog-leg: two flights side by side along the long side, a floor landing at one end and a
+  half landing at the other, the treads of both flights, the well between them and a walking line with an arrow up
+  the first flight. It's parametric: on each level the risers come from that level's floor-to-floor height (no more
+  than 170 mm each, split between the two flights) and the going is what the length leaves between the landings
+  (landings as deep as a flight is wide, unless set). The Selected card shows risers, flights, riser × going and
+  warns when the goings drop under 280 mm; *Fit to floor height* sets the length for 280 mm goings, *Turn 90°*,
+  *Swap ends* (where the half landing is) and *Swap flights* (which flight goes up). Figures to check against
+  Approved Document K, not a design.
 - **Checks**: blocks outside the footprint or overlapping; adjacency lines and the bubble rules between placed
   blocks (Essential over 3 m apart red, Avoid under 6 m amber); for each Essential pair between floors, whether a
   core is within 10 m of both. The level below shows as dashed outlines.
@@ -202,10 +226,35 @@ python -I tools/extract_dfe_models.py <Schedule_of_Spaces.xlsx> src/data/dfeMode
   side faces, white cores, dashed alignment lines between levels, labels on leaders, level tags (height, gross),
   the assembled model beside it and a legend. Only placed blocks are drawn.
 - **View**: isometric or planometric (plan undistorted), from any of the four corners; the gap between levels is
-  about 60% of a level's drawn depth unless set, so a big footprint doesn't hide the floor below.
+  about 60% of a level's drawn depth unless set, so a big footprint doesn't hide the floor below. The *Explode*
+  slider runs from 0 to two and a half times that automatic gap (a gap saved larger is drawn at that limit), and
+  the drawing is fitted to the page again as it moves.
+- **Heights**: a block stands as tall as the storeys it rises through: a department with a double-height space (a
+  sports hall, set in the Stacking tab) is drawn two storeys tall, unless the block plan's *Axon height* says
+  otherwise. A block on the floor above that is all void (the void over that space) is cut out of that floor's
+  slab rather than drawn as a block.
+- **Labels**: drag a label anywhere (either side of the drawing); its leader follows and it keeps its place when
+  zooming or changing the explode gap. Turning the model or changing the projection starts the labels afresh.
+  *Put the moved labels back* returns them to the column.
 - **3D bubbles** (Q29): a disc per department per level it's on, sized to its area there, at its place in the
   bubble diagram.
 - **Downloads** (Q31): SVG and PNG of the view; no 3D model export.
+
+## Downloads and Illustrator
+
+For Illustrator (or InDesign, Affinity), use **SVG**: open it with *File → Open* (not *Place*) and everything comes in
+as editable vector paths and live text, at the size it was on screen. PNG is a picture at twice screen
+resolution, for slides and emails.
+
+- Each drawing is grouped by what it is, and the groups are named, so they show as named groups in the Layers
+  panel: bubbles (*Department-outlines*, *Bubbles*, *Adjacency-lines*, *Bubble-labels*), block plan (*Footprint*,
+  *Level-below*, *Blocks*, *Cores*, *Adjacency-lines*), axon (*Levels* with a group per level, *Level-tags*,
+  *Labels*, *Assembled*, *Legend*).
+- Labels with a white halo come in as two pieces of text, the halo behind (Illustrator doesn't read the setting
+  the browser uses for halos, which would cover the letters).
+- On-screen extras (handles, the grid, guides, tooltips) are left out.
+- The text is set in HK Grotesk Pro. If Illustrator reports a missing font, *Type → Resolve Missing Fonts* (or
+  *Find Font*) swaps it.
 
 ## Department colours
 
@@ -231,6 +280,10 @@ light or dark setting and changes with it), *Light* or *Dark*.
   is how they download. Downloads look the same in either theme.
 - The colours are CSS variables in [src/styles.css](src/styles.css): `:root` for light, `:root[data-theme="dark"]`
   for dark. A new colour in the stylesheet needs a value in both. The trial sign-in page follows the same choice.
+- The interface uses the green scheme of the alternative HM logo (dark teal `#0D5C58`, green `#018961`, sage
+  `#92BCA8`, peach `#F2BD9B`; the Site Visit app uses the blue one). Buttons and links use the green a shade darker
+  (`#017A56`) so white and small text read clearly. The adjacency ratings stay navy, sky blue and red, so the
+  matrix matches the drawings and their downloads.
 
 ## The project file
 
@@ -251,10 +304,13 @@ bubbles?     { positions: { "<d:… or s:…>": { x, y, pinned? } }, expanded: [
 grossing?    { factor, preset? }
 options?     [ { id, name, levels: [ { id, name, height } ],          levels bottom to top, heights in metres
                  stacking: { <space id>: { <level id>: rooms } }, spans?: { <space id>: storeys },
-                 footprints?: { <level id>: [ { x, y } ] }, blocks?: [ { dept, level, x, y, w, h, placed?, radius? } ],
-                 cores?: [ { id, kind: "stair"|"lift", name, x, y, w, h } ], grid?, cornerRadius? } ]
+                 footprints?: { <level id>: [ { x, y } ] },
+                 blocks?: [ { dept, level, x, y, w, h, placed?, radius?, storeys? } ],
+                 cores?: [ { id, kind: "stair"|"lift", name, x, y, w, h, radius?, landing?, flip?, mirror? } ],
+                 grid?, cornerRadius? } ]
                                                       plan metres, x east, y north; (x, y) = south-west corner
-activeOption?, axon?: { corner, explode?, labels, projection: "iso"|"planometric", show: "blocks"|"bubbles" }
+activeOption?, axon?: { corner, explode?, labels, projection: "iso"|"planometric", show: "blocks"|"bubbles",
+                        labelAt?: { "<option>|<show>|<projection>|<corner>|<level>|<department>": [dx, dy] } }
 dismissedSuggestions?, presetsApplied?, bb103?, revit?
 ```
 

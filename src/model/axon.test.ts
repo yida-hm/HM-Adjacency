@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import sample from '../../test-data/sample-project-blocks.json';
 import { parseProject } from '../io/projectFile';
-import { buildAxon, DEFAULT_AXON, depthOrder, projector, spreadLabels } from './axon';
+import { blockStoreys, buildAxon, DEFAULT_AXON, depthOrder, explodeLimit, isVoidOnly, projector, spreadLabels } from './axon';
+import { rectangle, syncBlocks } from './blockplan';
+import { createOption } from './options';
+import { createProject, touch } from './project';
+import { moveRooms, setSpan, summarise } from './stacking';
+import type { Space } from './types';
 
 const project = parseProject(JSON.stringify(sample));
 const option = project.options![0];
@@ -77,4 +82,39 @@ describe('buildAxon', () => {
 it('spreads labels so they keep apart, in order', () => {
   const ys = spreadLabels([10, 12, 13, 50], 10);
   for (let i = 1; i < ys.length; i++) expect(ys[i] - ys[i - 1]).toBeGreaterThanOrEqual(10 - 1e-9);
+});
+
+describe('heights and the explode range', () => {
+  const sp = (id: string, department: string, areaEach: number, quantity = 1): Space => ({
+    id, source: 'brief', name: id, facility: '', department, lineType: 'Room', quantity, areaEach, status: 'new', included: true,
+  });
+  /** A hall rising through both floors, its void placed over it on the first floor. */
+  function hallProject(storeys?: number) {
+    const p = touch({ ...createProject('T'), grossing: { factor: 1 }, spaces: [sp('H', 'Hall', 200), sp('C', 'Class', 100)] });
+    let o = setSpan(createOption(p), 'H', 2);
+    o = moveRooms(o, ['C'], 'L1', 'L2');
+    o = syncBlocks(p, { ...o, footprints: { L1: rectangle(30, 20), L2: rectangle(30, 20) } });
+    o = { ...o, blocks: o.blocks!.map((b) => ({ ...b, x: b.dept === 'Class' ? 20 : 0, y: 0, placed: true, ...(storeys && b.dept === 'Hall' && b.level === 'L1' ? { storeys } : {}) })) };
+    return { p, o };
+  }
+
+  it('stands a double-height block through both storeys and cuts its void out of the slab above', () => {
+    const { p, o } = hallProject();
+    const s = buildAxon(p, o, DEFAULT_AXON);
+    const hall = s.levels[0].anchors.find((a) => a.dept === 'Hall')!;
+    const flat = buildAxon(p, hallProject(1).o, DEFAULT_AXON).levels[0].anchors.find((a) => a.dept === 'Hall')!;
+    expect(flat.at[1] - hall.at[1]).toBeCloseTo(o.levels[1].height, 6); // a storey taller
+    expect(s.levels[1].anchors.map((a) => a.dept)).toEqual(['Class']); // the void isn't a block
+    expect(s.levels[1].faces.some((f) => f.holes?.length === 1)).toBe(true);
+    const summary = summarise(p, o);
+    expect(blockStoreys(o, {}, summary.levels[0].depts.find((d) => d.dept === 'Hall'), 0)).toBe(2);
+    expect(blockStoreys(o, { storeys: 5 }, undefined, 1)).toBe(1); // never past the top
+    expect(isVoidOnly(summary.levels[1].depts.find((d) => d.dept === 'Hall'))).toBe(true);
+  });
+
+  it('keeps the explode gap within two and a half times the automatic one', () => {
+    const auto = buildAxon(project, option, DEFAULT_AXON);
+    expect(auto.maxExplode).toBe(explodeLimit(auto.autoExplode));
+    expect(buildAxon(project, option, { ...DEFAULT_AXON, explode: 451 }).explode).toBe(auto.maxExplode);
+  });
 });

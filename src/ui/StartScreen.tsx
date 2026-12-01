@@ -30,7 +30,7 @@ export function StartScreen({ onBrief, onManual, onBb103, onRevit, onOpen }: Pro
         </button>
         <button onClick={onRevit}>
           <span className="tile">R</span>
-          <span><b>Rooms from Revit</b><small>Existing rooms from a survey model, exported with the Rooms to Adjacency button in the Accommodation panel. For refurbishments and extensions.</small></span>
+          <span><b>Rooms from Revit</b><small>Existing rooms from a survey model: the Rooms to Adjacency button in the Accommodation panel, or a room schedule exported from Revit as .csv or .txt. For refurbishments and extensions.</small></span>
         </button>
       </div>
       <p style={{ marginTop: 20 }}><button className="btn" onClick={onOpen}>Open a saved project…</button></p>

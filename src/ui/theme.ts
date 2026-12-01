@@ -11,7 +11,7 @@ export type Theme = 'light' | 'dark';
 export const THEME_KEY = 'hm-adjacency-theme';
 
 /** Browser colour for the address bar on phones and tablets: the top bar in each theme. */
-const BAR = { light: '#1D3C5E', dark: '#192028' } as const;
+const BAR = { light: '#0D5C58', dark: '#192028' } as const;
 
 export function parseChoice(stored: string | null | undefined): ThemeChoice {
   return stored === 'light' || stored === 'dark' ? stored : 'system';
