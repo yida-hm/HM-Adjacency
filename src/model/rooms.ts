@@ -73,7 +73,7 @@ function resizeRoom(r: RoomBlock, area: number): RoomBlock {
 
 /**
  * Keeps the rooms in step with the stacking: rooms still on their level keep their place (resized about their centre
- * if the space's area changed); rooms that have gone are dropped; an opened department gets any rooms it's missing,
+ * if the space's area changed, unless the room's size was set freely); rooms that have gone are dropped; an opened department gets any rooms it's missing,
  * laid out in its block. Departments no longer on a level are closed.
  */
 export function syncRooms(project: Project, option: DesignOption, summary: StackingSummary = summarise(project, option)): DesignOption {
@@ -89,7 +89,7 @@ export function syncRooms(project: Project, option: DesignOption, summary: Stack
     if (!need) continue;
     const k = `${r.level}|${roomKey(r)}`;
     if (kept.has(k)) continue;
-    kept.set(k, Math.abs(r.w * r.h - need.area) > Math.max(0.01, need.area * 1e-4) ? resizeRoom(r, need.area) : r);
+    kept.set(k, !r.free && Math.abs(r.w * r.h - need.area) > Math.max(0.01, need.area * 1e-4) ? resizeRoom(r, need.area) : r);
   }
   for (const key of open) {
     const b = blocks.get(key)!;
@@ -176,3 +176,53 @@ export function shapesGap(a: { r: Rect }[], b: { r: Rect }[]): number {
   return g;
 }
 
+
+// ---- reshaping rooms (one or several at once) ----
+
+/**
+ * A room at a new width and/or depth, about its centre. A room keeping the schedule's area takes the one typed and
+ * the other follows; a freely sized room takes what's typed as it is.
+ */
+export function sizeRoom(r: RoomBlock, size: { w?: number; h?: number }): RoomBlock {
+  const area = r.w * r.h;
+  let w = r.w, h = r.h;
+  if (r.free) {
+    if (size.w !== undefined) w = Math.max(MIN_SIDE, size.w);
+    if (size.h !== undefined) h = Math.max(MIN_SIDE, size.h);
+  } else if (size.w !== undefined) {
+    w = Math.min(area / MIN_SIDE, Math.max(MIN_SIDE, size.w)); h = area / w;
+  } else if (size.h !== undefined) {
+    h = Math.min(area / MIN_SIDE, Math.max(MIN_SIDE, size.h)); w = area / h;
+  }
+  return { ...r, x: round(r.x + (r.w - w) / 2), y: round(r.y + (r.h - h) / 2), w: round(w), h: round(h) };
+}
+
+/** A room at a proportion of long side to short side, keeping its area and the way it runs. */
+export function proportionRoom(r: RoomBlock, ratio: number): RoomBlock {
+  const long = Math.sqrt(r.w * r.h * Math.max(1, ratio));
+  const short = (r.w * r.h) / long;
+  return withFree(sizeRoom({ ...r, free: true }, r.w >= r.h ? { w: long, h: short } : { w: short, h: long }), !!r.free);
+}
+
+/** A room turned through 90° about its centre. */
+export const turnRoom = (r: RoomBlock): RoomBlock => withFree(sizeRoom({ ...r, free: true }, { w: r.h, h: r.w }), !!r.free);
+
+/** The room with its size set freely, or keeping the schedule's area (put back to it as the project updates). */
+export function withFree(r: RoomBlock, free: boolean): RoomBlock {
+  const { free: _f, ...rest } = r;
+  return free ? { ...rest, free: true } : rest;
+}
+
+/** Freely sized rooms whose area isn't the schedule's (by more than 0.05 m²): the derogations, on a level or all. */
+export function roomsOffSchedule(project: Project, option: DesignOption, level?: string): { room: RoomBlock; name: string; dept: string; area: number; schedule: number }[] {
+  const spaces = new Map(project.spaces.map((s) => [s.id, s]));
+  const open = new Set(option.openBlocks ?? []);
+  const out = [];
+  for (const r of option.rooms ?? []) {
+    const s = spaces.get(r.space);
+    if (!s || !r.free || (level && r.level !== level) || !open.has(openKey(r.level, deptKey(s)))) continue;
+    const area = r.w * r.h;
+    if (Math.abs(area - s.areaEach) > 0.05) out.push({ room: r, name: roomName(s, r), dept: deptKey(s), area, schedule: s.areaEach });
+  }
+  return out;
+}

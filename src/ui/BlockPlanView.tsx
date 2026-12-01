@@ -6,10 +6,11 @@ import {
   snapValue, suggestedFootprint, unplace, type Rect,
   cornerRadius, roundedArea, roundedOutline,
   insertVertex, moveEdge, moveVertex, outlineProblem, pointInPolygon, proportionBlock, removeVertex, repackTray, reshapeBlock, tidyOutline, turnBlock,
-  alignBlocks, alignedWith, fitStair, snapStretch, STAIR, stairLayout, stairLines,
+  alignBlocks, alignedWith, fitStair, snapStretch, snapStretchFree, STAIR, stairLayout, stairLines,
 } from '../model/blockplan';
 import { blockStoreys, isVoidOnly } from '../model/axon';
-import { closeRooms, moveRooms as moveDeptRooms, openRooms, roomKey, roomName, roomsNeeded } from '../model/rooms';
+import { closeRooms, moveRooms as moveDeptRooms, openRooms, roomKey, roomName, roomsNeeded, roomsOffSchedule } from '../model/rooms';
+import { RoomsCard } from './RoomsCard';
 import { deptKey } from '../model/project';
 import { activeOption, withOption } from '../model/options';
 import { splitDeptKey } from '../model/project';
@@ -36,7 +37,8 @@ const len = (n: number) => `${(Math.round(n * 10) / 10).toLocaleString('en-GB')}
 
 type View = { k: number; x: number; y: number };
 type Edge = 'n' | 's' | 'e' | 'w';
-type Sel = { block: string } | { core: string } | { footprint: true } | { room: string } | null;
+/** `rooms`: several rooms selected (shift-click), to move and change together. */
+type Sel = { block: string } | { core: string } | { footprint: true } | { room: string } | { rooms: string[] } | null;
 type Drag =
   | { mode: 'pan'; sx: number; sy: number; v: View; moved: boolean }
   | { mode: 'block'; dept: string; sx: number; sy: number; start: Block; moved: boolean }
@@ -50,13 +52,15 @@ type Drag =
   | { mode: 'room'; key: string; sx: number; sy: number; start: RoomBlock; moved: boolean }
   | { mode: 'roomEdge'; key: string; edge: Edge; sx: number; sy: number; start: RoomBlock; moved: boolean }
   | { mode: 'group'; dept: string; sx: number; sy: number; moved: boolean }
+  // several selected rooms moved together, snapping by the one dragged
+  | { mode: 'rooms'; keys: string[]; key: string; sx: number; sy: number; start: RoomBlock; moved: boolean }
   | { mode: 'underlay'; id: string; sx: number; sy: number; start: Underlay; moved: boolean };
 
 export function BlockPlanView({ project, dispatch, onError }: { project: Project; dispatch: Dispatch<Action>; onError: (e: unknown) => void }) {
   const option = useActiveOption(project, dispatch);
   const [levelId, setLevelId] = useState<string | null>(null);
   const [sel, setSel] = useState<Sel>(null);
-  const [draft, setDraft] = useState<{ block?: Block; core?: Core; footprint?: Point[]; room?: RoomBlock; group?: { dept: string; dx: number; dy: number }; underlay?: Underlay } | null>(null);
+  const [draft, setDraft] = useState<{ block?: Block; core?: Core; footprint?: Point[]; room?: RoomBlock; group?: { dept: string; dx: number; dy: number }; multi?: { keys: string[]; dx: number; dy: number }; underlay?: Underlay } | null>(null);
   /** Setting an underlay's scale: the underlay and the points clicked so far. */
   const [calib, setCalib] = useState<{ id: string; pts: Point[] } | null>(null);
   const [drawing, setDrawing] = useState<Point[] | null>(null);
@@ -130,6 +134,7 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
     if (r.level !== level?.id) return r;
     if (draft?.room && roomKey(draft.room) === roomKey(r)) return draft.room;
     if (draft?.group && deptOfRoom(r) === draft.group.dept) return { ...r, x: r.x + draft.group.dx, y: r.y + draft.group.dy };
+    if (draft?.multi && draft.multi.keys.includes(roomKey(r))) return { ...r, x: r.x + draft.multi.dx, y: r.y + draft.multi.dy };
     return r;
   });
   const levelRooms = allRooms.filter((r) => r.level === level?.id);
@@ -195,7 +200,9 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
   function downRoom(e: RPointerEvent, r: RoomBlock) {
     if (e.button !== 0 || drawing || calib) return;
     capture(e);
-    drag.current = { mode: 'room', key: roomKey(r), sx: e.clientX, sy: e.clientY, start: r, moved: false };
+    const key = roomKey(r);
+    if (sel && 'rooms' in sel && sel.rooms.includes(key)) drag.current = { mode: 'rooms', keys: sel.rooms, key, sx: e.clientX, sy: e.clientY, start: r, moved: false };
+    else drag.current = { mode: 'room', key, sx: e.clientX, sy: e.clientY, start: r, moved: false };
   }
   function downRoomEdge(e: RPointerEvent, r: RoomBlock, edge: Edge) {
     if (e.button !== 0) return;
@@ -276,10 +283,17 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
       const nr = snapRect({ ...d.start, x: d.start.x + dx, y: d.start.y + dy }, xs, ys, grid, tol);
       setDraft({ room: nr });
       setGuides(alignedWith(nr, xs, ys));
+    } else if (d.mode === 'rooms') {
+      const mine = (option!.rooms ?? []).filter((r) => r.level === level!.id && d.keys.includes(roomKey(r)));
+      const { xs, ys } = snapEdges(option!, level!.id, mine, snapExtra);
+      const nr = snapRect({ ...d.start, x: d.start.x + dx, y: d.start.y + dy }, xs, ys, grid, tol);
+      setDraft({ multi: { keys: d.keys, dx: nr.x - d.start.x, dy: nr.y - d.start.y } });
+      setGuides(alignedWith(nr, xs, ys));
     } else if (d.mode === 'roomEdge') {
       const p = toModel(e);
       const { xs, ys } = snapEdges(option!, level!.id, roomIn(d.key), snapExtra);
-      const nr = snapStretch(d.start, d.edge, d.edge === 'e' || d.edge === 'w' ? p.x : p.y, xs, ys, grid, tol);
+      // A room sized freely moves just the edge dragged; otherwise it keeps its area.
+      const nr = (d.start.free ? snapStretchFree : snapStretch)(d.start, d.edge, d.edge === 'e' || d.edge === 'w' ? p.x : p.y, xs, ys, grid, tol);
       setDraft({ room: nr });
       setGuides(alignedWith(nr, xs, ys));
     } else if (d.mode === 'underlay') {
@@ -319,13 +333,23 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
     dispatch({ type: 'update', recipe: (pr) => ({ ...pr, underlays: (pr.underlays ?? []).map((x) => (x.id === id ? { ...calibrate(x, pts[0], pts[1], metres), paperScale: undefined } : x)) }) });
   }
   /** Saves a room (moving one puts its department's block on the plan too, so the axon draws it). */
-  function saveRoom(nr: RoomBlock) {
-    const dept = deptOfRoom(nr);
+  const saveRoom = (nr: RoomBlock) => saveRooms([nr]);
+  /** Saves rooms on one level, putting their departments' blocks on the plan. */
+  function saveRooms(list: RoomBlock[]) {
+    if (!list.length) return;
+    const byKey = new Map(list.map((r) => [`${r.level}|${roomKey(r)}`, r]));
+    const depts = new Set(list.map((r) => `${r.level}|${deptOfRoom(r)}`));
     edit((o) => ({
       ...o,
-      rooms: (o.rooms ?? []).map((r) => (r.level === nr.level && roomKey(r) === roomKey(nr) ? nr : r)),
-      blocks: (o.blocks ?? []).map((b) => (b.level === nr.level && b.dept === dept && !b.placed ? { ...b, placed: true } : b)),
+      rooms: (o.rooms ?? []).map((r) => byKey.get(`${r.level}|${roomKey(r)}`) ?? r),
+      blocks: (o.blocks ?? []).map((b) => (depts.has(`${b.level}|${b.dept}`) && !b.placed ? { ...b, placed: true } : b)),
     }));
+  }
+  /** A shift- (or Ctrl-) click on a room adds it to the selection, or takes it out. */
+  function toggleRoom(key: string) {
+    const now = sel && 'rooms' in sel ? sel.rooms : sel && 'room' in sel ? [sel.room] : [];
+    const next = now.includes(key) ? now.filter((k) => k !== key) : [...now, key];
+    setSel(next.length === 0 ? null : next.length === 1 ? { room: next[0] } : { rooms: next });
   }
   /** Saves an edited footprint for this level, unless it no longer makes a usable outline. */
   function commitFootprint(pts: Point[]) {
@@ -365,14 +389,20 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
       }
       return;
     }
+    if (!d.moved && (d.mode === 'room' || d.mode === 'rooms') && (e.shiftKey || e.ctrlKey || e.metaKey)) { setDraft(null); toggleRoom(d.key); return; }
     if (!d.moved) {
       setDraft(null);
-      setSel(d.mode === 'core' ? { core: d.id } : d.mode === 'room' || d.mode === 'roomEdge' ? { room: d.key } : d.mode === 'underlay' ? null : { block: d.dept });
+      setSel(d.mode === 'rooms' ? { room: d.key } : d.mode === 'core' ? { core: d.id } : d.mode === 'room' || d.mode === 'roomEdge' ? { room: d.key } : d.mode === 'underlay' ? null : { block: d.dept });
       return;
     }
     const dr = draft;
     setDraft(null);
     if ((d.mode === 'room' || d.mode === 'roomEdge') && dr?.room) { saveRoom(dr.room); setSel({ room: d.key }); return; }
+    if (d.mode === 'rooms' && dr?.multi) {
+      const { keys, dx: mx, dy: my } = dr.multi;
+      saveRooms((option!.rooms ?? []).filter((r) => r.level === level!.id && keys.includes(roomKey(r))).map((r) => ({ ...r, x: Math.round((r.x + mx) * 1000) / 1000, y: Math.round((r.y + my) * 1000) / 1000 })));
+      return;
+    }
     if (d.mode === 'underlay' && dr?.underlay) {
       const nu = dr.underlay;
       dispatch({ type: 'update', recipe: (p) => ({ ...p, underlays: (p.underlays ?? []).map((x) => (x.id === nu.id ? { ...x, x: nu.x, y: nu.y } : x)) }) });
@@ -427,6 +457,29 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
   const selBlock = sel && 'block' in sel ? blocks.find((b) => b.dept === sel.block) : undefined;
   const selCore = sel && 'core' in sel ? cores.find((c) => c.id === sel.core) : undefined;
   const selRoom = sel && 'room' in sel ? levelRooms.find((r) => roomKey(r) === sel.room) : undefined;
+  const selKeys = new Set(sel && 'rooms' in sel ? sel.rooms : selRoom ? [roomKey(selRoom)] : []);
+  const pickedRooms = levelRooms.filter((r) => selKeys.has(roomKey(r)))
+    .map((r) => { const s = spaceById.get(r.space)!; return { r, name: roomName(s, r), dept: deptOfRoom(r), schedule: s.areaEach }; });
+  /** Rooms shown on this level (of departments opened here). */
+  const shownRooms = levelRooms.filter((r) => openHere.has(deptOfRoom(r)));
+  /** Ways to select more rooms like the selected ones: the same space line, the same department, everything. */
+  const selectMore = (() => {
+    if (!pickedRooms.length) return [];
+    const out: { label: string; keys: string[]; title?: string }[] = [];
+    const spaceIds = new Set(pickedRooms.map((x) => x.r.space));
+    const likeSpace = shownRooms.filter((r) => spaceIds.has(r.space));
+    if (spaceIds.size === 1 && likeSpace.length > pickedRooms.length) {
+      const s = spaceById.get([...spaceIds][0])!;
+      out.push({ label: `Every ${s.name} (${likeSpace.length})`, keys: likeSpace.map(roomKey), title: `Selects all the ${s.name} rooms on ${level.name}` });
+    }
+    const deptIds = new Set(pickedRooms.map((x) => x.dept));
+    const likeDept = shownRooms.filter((r) => deptIds.has(deptOfRoom(r)));
+    if (deptIds.size === 1 && likeDept.length > pickedRooms.length && likeDept.length > likeSpace.length) {
+      out.push({ label: `All of ${splitDeptKey([...deptIds][0])[1]} (${likeDept.length})`, keys: likeDept.map(roomKey) });
+    }
+    return out;
+  })();
+  const offSchedule = roomsOffSchedule(project, drafted, level.id);
   const selFoot = !!(sel && 'footprint' in sel && footprint && !drawing);
   const startDrawing = () => { setDrawing([]); setSel(null); };
   /**
@@ -482,6 +535,9 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
           )}
           {fit.unplaced.length > 0 && <p className="small-note">In the tray: {fit.unplaced.map((d) => splitDeptKey(d)[1]).join(', ')}. Drag them into the footprint.</p>}
           {fit.outside.length > 0 && <p className="small-note bad">Outside the footprint: {fit.outside.map((d) => splitDeptKey(d)[1]).join(', ')}.</p>}
+          {offSchedule.length > 0 && (
+            <p className="small-note">Rooms off the schedule: {offSchedule.map((x) => `${x.name} ${x.area > x.schedule ? '+' : '−'}${Math.round(Math.abs(x.area - x.schedule) * 10) / 10} m²`).join(', ')}.</p>
+          )}
           {fit.overlaps.length > 0 && <p className="small-note bad">Overlapping: {fit.overlaps.map(([a, b]) => `${splitDeptKey(a)[1]} / ${splitDeptKey(b)[1]}`).join('; ')}.</p>}
         </div>
         <FootprintCard
@@ -538,6 +594,11 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
             </>
           )}
         </div>
+        {pickedRooms.length > 0 ? (
+          <RoomsCard rooms={pickedRooms} level={level.name} colour={colour} onRooms={saveRooms} select={selectMore}
+            onSelect={(keys) => setSel(keys.length === 1 ? { room: keys[0] } : { rooms: keys })}
+            onCloseRooms={(dept) => { setSel({ block: dept }); edit((o) => closeRooms(project, o, level.id, dept)); }} />
+        ) : (
         <SelectedCard
           block={selBlock} core={selCore} level={level.name} colour={colour} planRadius={option.cornerRadius ?? 0}
           footprint={selFoot ? footprint : undefined} levels={option.levels.length} onRedraw={startDrawing} onCopyFootprint={copyFootprint}
@@ -546,15 +607,15 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
           floorHeight={floorHeight}
           onBlock={saveBlock}
           onRadiusEverywhere={(r) => edit(({ cornerRadius: _c, ...o }) => ({ ...o, ...(r > 0 ? { cornerRadius: r } : {}), blocks: (o.blocks ?? []).map(({ radius: _r, ...b }) => b) }))}
-          room={selRoom ? { r: selRoom, name: roomName(spaceById.get(selRoom.space)!, selRoom), dept: deptOfRoom(selRoom) } : undefined}
-          onRoom={saveRoom}
           rooms={selBlock ? { open: openHere.has(selBlock.dept), count: roomsNeeded(summary, level.id, selBlock.dept).length } : undefined}
           onOpenRooms={(dept) => edit((o) => openRooms(project, o, level.id, dept))}
           onCloseRooms={(dept) => { setSel({ block: dept }); edit((o) => closeRooms(project, o, level.id, dept)); }}
           onCoreRadiusEverywhere={(r) => edit((o) => ({ ...o, cores: (o.cores ?? []).map(({ radius: _r, ...c }) => (r > 0 ? { ...c, radius: r } : c)) }))}
           onCore={(c) => edit((o) => ({ ...o, cores: (o.cores ?? []).map((x) => (x.id === c.id ? c : x)) }))}
           onDeleteCore={(id) => { setSel(null); edit((o) => ({ ...o, cores: (o.cores ?? []).filter((x) => x.id !== id) })); }}
+          onSelectRooms={(dept) => { const keys = shownRooms.filter((r) => deptOfRoom(r) === dept).map(roomKey); setSel(keys.length === 1 ? { room: keys[0] } : keys.length ? { rooms: keys } : null); }}
         />
+        )}
       </aside>
       <section className="main canvas">
         <div className="toolbar">
@@ -568,6 +629,10 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
           </div>
           <span className="sep" />
           <label className="check"><input type="checkbox" checked={showLines} onChange={(e) => setShowLines(e.target.checked)} /> Adjacency lines</label>
+          {(option.openBlocks?.length ?? 0) > 0 && (
+            <label className="check" title="The dashed outline round a department opened into rooms. Off: it shows only while the department is selected, and isn't in the downloads.">
+              <input type="checkbox" checked={!option.hideRoomOutlines} onChange={(e) => edit(({ hideRoomOutlines: _h, ...o }) => (e.target.checked ? o : { ...o, hideRoomOutlines: true }))} /> Room outlines</label>
+          )}
           <button className="btn small" onClick={alignLevel} disabled={!blocks.some((b) => b.placed)}
             title="Lines up the placed blocks on this level with each other, the cores and the footprint where they're within 1.5 m, closing small gaps. Blocks are moved, not reshaped.">Align</button>
           <label className="check">Grid
@@ -612,8 +677,8 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
             <g id="Blocks">
             {blocks.filter((b) => openHere.has(b.dept)).map((b) => (
               <DeptRooms key={`open-${b.dept}`} dept={b.dept} rooms={levelRooms.filter((r) => deptOfRoom(r) === b.dept)} spaces={spaceById}
-                colour={colour.get(b.dept) ?? '#999'} X={X} Y={Y} k={v.k} sel={sel} flagged={flagged}
-                onGroup={(e) => downGroup(e, b.dept)} onRoom={downRoom} selectedDept={selBlock?.dept === b.dept} />
+                colour={colour.get(b.dept) ?? '#999'} X={X} Y={Y} k={v.k} selected={selKeys} flagged={flagged}
+                onGroup={(e) => downGroup(e, b.dept)} onRoom={downRoom} selectedDept={selBlock?.dept === b.dept} outline={!option.hideRoomOutlines} />
             ))}
             {blocks.filter((b) => !openHere.has(b.dept)).map((b) => {
               const isSel = selBlock?.dept === b.dept;
@@ -678,7 +743,7 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
               return (
                 <rect key={`r${edge}`} data-ui x={X(cx) - 5} y={Y(cy) - 5} width={10} height={10} rx={2} fill="#fff" stroke={C.navy} strokeWidth={1.5}
                   style={{ cursor: edge === 'e' || edge === 'w' ? 'ew-resize' : 'ns-resize' }} onPointerDown={(e) => downRoomEdge(e, r, edge)}>
-                  <title>Drag to change the room's shape; its area stays the same</title>
+                  <title>{r.free ? 'Drag to move this side; the area changes (sized freely)' : 'Drag to change the room\'s shape; its area stays the same'}</title>
                 </rect>
               );
             })}
@@ -772,24 +837,27 @@ function BlockLabel({ b, k, X, Y, voidHere, plain }: { b: Block; k: number; X: (
  * A department opened into its rooms: a dashed outline round them (drag it to move them all) and each room in the
  * department's colour with its name and area; a void hatched.
  */
-function DeptRooms({ dept, rooms, spaces, colour, X, Y, k, sel, flagged, onGroup, onRoom, selectedDept }: {
+function DeptRooms({ dept, rooms, spaces, colour, X, Y, k, selected, flagged, onGroup, onRoom, selectedDept, outline }: {
   dept: string; rooms: RoomBlock[]; spaces: Map<string, Space>; colour: string; X: (x: number) => number; Y: (y: number) => number; k: number;
-  sel: Sel; flagged: Set<string>; onGroup: (e: RPointerEvent) => void; onRoom: (e: RPointerEvent, r: RoomBlock) => void; selectedDept: boolean;
+  selected: Set<string>; flagged: Set<string>; onGroup: (e: RPointerEvent) => void; onRoom: (e: RPointerEvent, r: RoomBlock) => void; selectedDept: boolean;
+  /** The dashed outline round the rooms; without it, it's drawn only while the department is selected (not downloaded). */
+  outline: boolean;
 }) {
   if (!rooms.length) return null;
   const bb = bounds(rooms.flatMap(corners));
   const pad = 0.6;
+  const showOutline = outline || selectedDept;
   return (
     <g>
-      <rect x={X(bb.x - pad)} y={Y(bb.y + bb.h + pad)} width={(bb.w + 2 * pad) * k} height={(bb.h + 2 * pad) * k} rx={4} fill={colour} fillOpacity={0.08}
+      {showOutline && <rect data-ui={outline ? undefined : true} x={X(bb.x - pad)} y={Y(bb.y + bb.h + pad)} width={(bb.w + 2 * pad) * k} height={(bb.h + 2 * pad) * k} rx={4} fill={colour} fillOpacity={0.08}
         stroke={colour} strokeWidth={selectedDept ? 2.5 : 1.5} strokeDasharray="6 4" style={{ cursor: 'grab' }} onPointerDown={onGroup}>
         <title>{`${splitDeptKey(dept)[1]}: drag to move all its rooms`}</title>
-      </rect>
-      {k * bb.w > 60 && <text x={X(bb.x - pad) + 3} y={Y(bb.y + bb.h + pad) - 4} fontSize={11} fontWeight={700} fill={C.ink} pointerEvents="none">{splitDeptKey(dept)[1]}</text>}
+      </rect>}
+      {outline && k * bb.w > 60 && <text x={X(bb.x - pad) + 3} y={Y(bb.y + bb.h + pad) - 4} fontSize={11} fontWeight={700} fill={C.ink} pointerEvents="none">{splitDeptKey(dept)[1]}</text>}
       {rooms.map((r) => {
         const s = spaces.get(r.space);
         const name = s ? roomName(s, r) : r.space;
-        const isSel = !!sel && 'room' in sel && sel.room === roomKey(r);
+        const isSel = selected.has(roomKey(r));
         const bad = flagged.has(`${dept} › ${name}`);
         return (
           <g key={roomKey(r)} onPointerDown={(e) => onRoom(e, r)} style={{ cursor: 'grab' }}>
@@ -798,7 +866,7 @@ function DeptRooms({ dept, rooms, spaces, colour, X, Y, k, sel, flagged, onGroup
             {r.void && <rect x={X(r.x)} y={Y(r.y + r.h)} width={r.w * k} height={r.h * k} fill="url(#void-hatch-dark)" pointerEvents="none" />}
             <BlockLabel b={{ dept: name, level: r.level, x: r.x, y: r.y, w: r.w, h: r.h }} k={k} X={X} Y={Y} voidHere={false} plain />
             {isSel && <rect data-ui x={X(r.x) - 2} y={Y(r.y + r.h) - 2} width={r.w * k + 4} height={r.h * k + 4} fill="none" stroke={C.navy} strokeWidth={2.5} pointerEvents="none" />}
-            <title>{`${name}: ${m2(r.w * r.h)}, ${len(r.w)} × ${len(r.h)}`}</title>
+            <title>{`${name}: ${m2(r.w * r.h)}, ${len(r.w)} × ${len(r.h)}${r.free ? ' (sized freely)' : ''}. Shift-click to select several.`}</title>
           </g>
         );
       })}
@@ -919,9 +987,8 @@ function FootprintCard({ option, levelId, drawing, onRect, onDraw, onCopy, onEdi
   );
 }
 
-function SelectedCard({ block, core, footprint, level, levels, colour, planRadius, voidArea, storeys, floorHeight, onBlock, onCore, onDeleteCore, onRedraw, onCopyFootprint, onRadiusEverywhere, onCoreRadiusEverywhere, room, onRoom, rooms, onOpenRooms, onCloseRooms }: {
-  room?: { r: RoomBlock; name: string; dept: string }; onRoom: (r: RoomBlock) => void;
-  rooms?: { open: boolean; count: number }; onOpenRooms: (dept: string) => void; onCloseRooms: (dept: string) => void;
+function SelectedCard({ block, core, footprint, level, levels, colour, planRadius, voidArea, storeys, floorHeight, onBlock, onCore, onDeleteCore, onRedraw, onCopyFootprint, onRadiusEverywhere, onCoreRadiusEverywhere, rooms, onOpenRooms, onCloseRooms, onSelectRooms }: {
+  rooms?: { open: boolean; count: number }; onOpenRooms: (dept: string) => void; onCloseRooms: (dept: string) => void; onSelectRooms: (dept: string) => void;
   block?: Block; core?: Core; footprint?: Point[]; level: string; levels: number; colour: Map<string, string>; planRadius: number; voidArea: number;
   /** The selected block's height in the axon: now, by default (from the stacking), and the most it can be. */
   storeys?: { now: number; auto: number; max: number; voidOnly: boolean };
@@ -949,21 +1016,6 @@ function SelectedCard({ block, core, footprint, level, levels, colour, planRadiu
           <button className="btn small" onClick={onRedraw}>Draw a new outline</button>
           <button className="btn small quiet" onClick={onCopyFootprint} disabled={levels < 2}>Copy to every level</button>
         </div>
-      </div>
-    );
-  }
-  if (room) {
-    const area = room.r.w * room.r.h;
-    return (
-      <div className="card">
-        <h3>Selected</h3>
-        <div className="pick-title"><span className="chip" style={{ background: colour.get(room.dept) }} /><b>{room.name}</b></div>
-        <div className="stat"><span>{splitDeptKey(room.dept)[1]}, {level}</span><b>{m2(area)}</b></div>
-        {room.r.void
-          ? <p className="small-note">The void over a double-height room below: cut out of this floor's slab in the axon.</p>
-          : <BlockShape block={room.r} id={`${room.r.space}|${room.r.n}`} onBlock={onRoom} />}
-        <div className="acts"><button className="btn small quiet" onClick={() => onCloseRooms(room.dept)}>Show the department as one block</button></div>
-        <p className="small-note">Rooms are at their net area; the rest of the department's area is its circulation. They snap to each other, the blocks, cores, footprint and underlay.</p>
       </div>
     );
   }
@@ -1005,12 +1057,13 @@ function SelectedCard({ block, core, footprint, level, levels, colour, planRadiu
         {storeys?.voidOnly && <p className="small-note">All void here: it's over a double-height space below, so the axon cuts it out of this floor's slab.</p>}
         {rooms && rooms.count > 0 && (
           <div className="acts">
+            {rooms.open && <button className="btn small" onClick={() => onSelectRooms(block.dept)} title="Selects all its rooms, to move or reshape together">Select its rooms</button>}
             {rooms.open
               ? <button className="btn small" onClick={() => onCloseRooms(block.dept)}>Show as one block</button>
               : <button className="btn small" onClick={() => onOpenRooms(block.dept)} title="Shows the department as its rooms, each to move, stretch and snap">Open into {rooms.count} room{rooms.count === 1 ? '' : 's'}</button>}
           </div>
         )}
-        {rooms?.open && <p className="small-note">Drag the dashed outline to move all its rooms; click a room to move or reshape it.</p>}
+        {rooms?.open && <p className="small-note">Drag the dashed outline to move all its rooms; click a room to move or reshape it, shift-click to pick several.</p>}
         {block.placed && !rooms?.open && <div className="acts"><button className="btn small quiet" onClick={() => onBlock(unplace(block))}>Back to the tray</button></div>}
         <p className="small-note">
           {block.placed ? 'Drag the handles' : 'Drag the east or south handle'} to change its shape, or type a width or depth;

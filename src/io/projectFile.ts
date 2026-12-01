@@ -109,8 +109,9 @@ function checkOptions(raw: unknown): DesignOption[] | undefined {
     if (Array.isArray(o.openBlocks)) option.openBlocks = o.openBlocks.filter((k) => typeof k === 'string');
     if (Array.isArray(o.rooms)) {
       option.rooms = o.rooms.filter((r) => r && typeof r.space === 'string' && typeof r.level === 'string' && num(r.n) && isRect(r))
-        .map((r) => ({ space: r.space, level: r.level, n: Math.round(r.n), ...(r.void ? { void: true } : {}), x: r.x, y: r.y, w: r.w, h: r.h }));
+        .map((r) => ({ space: r.space, level: r.level, n: Math.round(r.n), ...(r.void ? { void: true } : {}), ...(r.free ? { free: true } : {}), x: r.x, y: r.y, w: r.w, h: r.h }));
     }
+    if (o.hideRoomOutlines) option.hideRoomOutlines = true;
     if (Array.isArray(o.cores)) {
       option.cores = o.cores.filter((c) => c && typeof c.id === 'string' && (c.kind === 'stair' || c.kind === 'lift') && isRect(c))
         .map((c) => ({

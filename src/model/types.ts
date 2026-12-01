@@ -184,6 +184,11 @@ export interface RoomBlock {
   level: string;
   n: number;
   void?: boolean;
+  /**
+   * Its width and depth are set freely, so its area can differ from the schedule (a derogation agreed with the
+   * client). Not set: the room keeps the schedule's area as it is reshaped.
+   */
+  free?: boolean;
   x: number;
   y: number;
   w: number;
@@ -207,6 +212,8 @@ export interface DesignOption {
   openBlocks?: string[];
   /** Rooms of departments opened on the block plan (kept, with their places, when the department is closed again). */
   rooms?: RoomBlock[];
+  /** Block plan: no dashed outline round a department opened into rooms (shown only while it's selected). */
+  hideRoomOutlines?: boolean;
   cores?: Core[];
   /** Block plan snap grid, metres. */
   grid?: number;

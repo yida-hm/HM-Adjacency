@@ -79,7 +79,7 @@ src/io/          files in and out
   projectFile.ts the project file (save/open; also what the Revit button will read)
   browserFiles.ts downloads and the file picker
   dxf.ts         reads the lines of a DXF drawing for an underlay
-  underlayImport.ts brings a DXF, PDF page (pdf.js) or picture in as an underlay
+  underlayImport.ts brings a DXF, PDF page (pdf.js) or picture in as an underlay, reading a PDF's scale off its page
   underlayStore.ts keeps the autosave's underlays in IndexedDB
 src/state/       the open project, autosaved to the browser on every change
 src/ui/          the screens
@@ -211,7 +211,15 @@ python -I tools/extract_dfe_models.py <Schedule_of_Spaces.xlsx> src/data/dfeMode
   one rectangle per room on that level (a line of 4 classrooms is 4 rooms), at each room's **net** area, laid out
   inside the block the first time. What's left of the block's grossed-up area is the department's circulation.
   Rooms move, stretch (keeping their area), type a size and snap like blocks; drag the dashed outline round them
-  to move them all. The void over a double-height room below is a hatched room. *Show as one block* closes the
+  to move them all. *Room outlines* in the toolbar turns the dashed outline off (it then shows only while the
+  department is selected, and isn't in the downloads). The void over a double-height room below is a hatched room.
+  - **Several rooms**: shift-click (or Ctrl-click) rooms to select several; the card's *Every Classroom (12)* and
+    *All of Teaching* select a whole space line or department. Size, proportion and *Turn 90°* then apply to all of
+    them, and dragging one moves them all.
+  - **Off the schedule**: untick *Keep the schedule's area* and a room's width and depth are set freely (dragging a
+    side moves just that side), so it can be bigger or smaller than the client's schedule, a derogation. The card
+    shows the difference, and the level card lists every room off the schedule. Tick it again to go back to the
+    schedule's area. The stacking, blocks and gross areas still use the schedule. *Show as one block* closes the
   department again, centring the block on its rooms; the rooms keep their places for next time. Rooms follow the
   stacking (a room moved to another floor leaves). An opened department is checked room by room (outside the
   footprint, overlaps) and measured for adjacency from its nearest room. The axon draws its rooms as separate
@@ -224,8 +232,10 @@ python -I tools/extract_dfe_models.py <Schedule_of_Spaces.xlsx> src/data/dfeMode
   **JPG** comes in as a picture to trace over, without snapping. **DWG** can't be read in a browser: save it as DXF.
   It's read on the computer; nothing is uploaded.
   - Scale: a DXF's units come from the file ($INSUNITS) or a guess, and can be changed (mm, cm, m, inches, feet); a
-    PDF has *Drawn at 1:* (1:100 to start); any underlay can be set by *Scale from two points* (click two points,
-    which snap to line ends, then type the real distance).
+    PDF has *Drawn at 1:*, read from the title block when it says so ("1:100 @ A1", converted to the page's size,
+    so an A1 drawing saved as A3 is 1:200; or "Scale 1:200"), else 1:100; the card shows the page size. Any
+    underlay can be set by *Scale from two points* (click two points, which snap to line ends, then type the real
+    distance), the surest way for a PDF.
   - Place: centred on the footprint when brought in; *Move it by dragging*, *Turn 90°* or a typed rotation.
   - Show: per level (*Hide on…*, *Also show on…*), opacity, under the blocks (default) or *Draw it over the
     blocks*, and a DXF's layers on or off.
@@ -351,7 +361,9 @@ options?     [ { id, name, levels: [ { id, name, height } ],          levels bot
                  footprints?: { <level id>: [ { x, y } ] },
                  blocks?: [ { dept, level, x, y, w, h, placed?, radius?, storeys? } ],
                  openBlocks?: [ "<level id>|<department key>" ],
-                 rooms?: [ { space, level, n, void?, x, y, w, h } ],   rooms of opened departments, net area
+                 rooms?: [ { space, level, n, void?, free?, x, y, w, h } ],   rooms of opened departments, net area
+                                                       (free: sized freely, its area may differ from the schedule)
+                 hideRoomOutlines?: true,               no dashed outline round opened departments
                  cores?: [ { id, kind: "stair"|"lift", name, x, y, w, h, radius?, landing?, flip?, mirror? } ],
                  grid?, cornerRadius? } ]
                                                       plan metres, x east, y north; (x, y) = south-west corner

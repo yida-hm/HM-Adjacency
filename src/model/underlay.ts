@@ -81,6 +81,52 @@ export function centreOn(u: Underlay, extent: { x: number; y: number; w: number;
 /** Metres per pixel for a PDF page rendered at `pxPerPoint`, drawn at 1:paperScale (a PDF point is 1/72 inch). */
 export const pdfMetresPerPixel = (paperScale: number, pxPerPoint: number) => (0.0254 / 72) * paperScale / pxPerPoint;
 
+/** ISO A sheets, long side × short side in millimetres. */
+const SHEETS: [string, number, number][] = [['A0', 1189, 841], ['A1', 841, 594], ['A2', 594, 420], ['A3', 420, 297], ['A4', 297, 210]];
+
+/** A PDF page's size in millimetres, from its picture's pixels and scale (the paper size, whatever 1:n it's at). */
+export function pageMillimetres(u: Pick<Underlay, 'px' | 'scale' | 'paperScale'>): [number, number] | undefined {
+  if (!u.px || !u.paperScale) return undefined;
+  const k = (u.scale / u.paperScale) * 1000;
+  return [u.px[0] * k, u.px[1] * k];
+}
+
+/** "A3 landscape" for a page within 2% of an ISO A sheet, else undefined. */
+export function sheetName(mm: [number, number]): string | undefined {
+  const long = Math.max(...mm), short = Math.min(...mm);
+  const s = SHEETS.find(([, l, w]) => Math.abs(long - l) / l < 0.02 && Math.abs(short - w) / w < 0.02);
+  return s && `${s[0]} ${mm[0] >= mm[1] ? 'landscape' : 'portrait'}`;
+}
+
+/**
+ * The scale a PDF page is drawn at, read from the words on it (a title block's "1:100 @ A1", or "Scale 1:200").
+ * A scale given for another sheet size is converted to this page: an A1 drawing at 1:100 saved as an A3 PDF is
+ * 1:200 on the A3 page. Only a scale that's the same everywhere it's written is used.
+ */
+export function scaleFromText(text: string, mm: [number, number]): { paperScale: number; note: string } | undefined {
+  const long = Math.max(...mm);
+  const at = [...text.matchAll(/\b1\s*:\s*(\d{1,5})\s*(?:@|at)\s*A\s*([0-4])\b/gi)].map((m) => ({ n: Number(m[1]), sheet: `A${m[2]}` }));
+  const distinct = new Set(at.map((x) => `${x.n}@${x.sheet}`));
+  const here = sheetName(mm);
+  if (distinct.size === 1) {
+    const { n, sheet } = at[0];
+    const meant = SHEETS.find(([s]) => s === sheet)![1];
+    const exact = (n * meant) / long;
+    // Close to a whole step (A1 to A3 is twice): use the round figure.
+    const nice = [0.25, 0.5, 1, 2, 4, 8].map((f) => n / f).find((v) => Math.abs(exact - v) / v < 0.03) ?? Math.round(exact);
+    const onPage = here ? `this ${here.split(' ')[0]} page` : 'this page';
+    const conv = Math.abs(nice - n) < 0.5 ? '' : `, so it's 1:${nice} on ${onPage}`;
+    return { paperScale: nice, note: `The title block says 1:${n} @ ${sheet}${conv}. Check it against a dimension you know.` };
+  }
+  if (distinct.size > 1) return undefined;
+  const plain = [...text.matchAll(/\bscale\b[^0-9]{0,12}1\s*:\s*(\d{1,5})\b/gi)].map((m) => Number(m[1]));
+  if (plain.length && new Set(plain).size === 1 && plain[0] >= 5) {
+    const size = here ? ' (' + here + ')' : '';
+    return { paperScale: plain[0], note: `The drawing says Scale 1:${plain[0]}, taken to be at this page's size${size}. If it was drawn for a bigger sheet, change it, or scale it from two points.` };
+  }
+  return undefined;
+}
+
 const num = (v: unknown) => typeof v === 'number' && Number.isFinite(v);
 
 /** Keeps what's usable of saved underlays. */

@@ -5,7 +5,7 @@ import {
   roundedOutline, snapRect, stretchBlock, suggestedFootprint, syncBlocks,
   insertVertex, moveEdge, moveVertex, outlineCrosses, outlineProblem, overlapArea, proportionBlock, removeVertex, repackTray, reshapeBlock,
   tidyOutline, turnBlock,
-  alignBlocks, alignedWith, fitStair, snapStretch, stairLayout, stairLines,
+  alignBlocks, alignedWith, fitStair, snapStretch, snapStretchFree, stairLayout, stairLines,
 } from './blockplan';
 import { parseProject, serializeProject } from '../io/projectFile';
 import { createOption, normaliseOption } from './options';
@@ -296,6 +296,12 @@ describe('snapping and lining up', () => {
     // nothing near: the dragged edge goes to the grid
     expect(snapStretch(b, 'n', 12.2, [], [], 0.5, 0.1).h).toBe(12);
     expect(alignedWith({ x: 0, y: 2, w: 12.5, h: 8 }, [12.5, 40], [2])).toEqual({ xs: [12.5], ys: [2] });
+  });
+
+  it('moves one edge on its own for a freely sized room, snapping it', () => {
+    expect(snapStretchFree(b, 'e', 12.9, [13], [], 0.5, 0.5)).toMatchObject({ x: 0, w: 13, h: 10 });
+    expect(snapStretchFree(b, 'w', 2.2, [], [], 0.5, 0.1)).toMatchObject({ x: 2, w: 8, h: 10 });
+    expect(snapStretchFree(b, 's', 20, [], [], 0.5, 0.1)).toMatchObject({ y: 8, h: 2 }); // never thinner than a block can be
   });
 
   it('lines placed blocks up with the footprint and each other, without reshaping or overlapping them', () => {

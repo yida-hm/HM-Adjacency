@@ -4,7 +4,7 @@ import { blockLinks, levelFit, rectangle, rectInPolygon } from './blockplan';
 import { setRating, deptRef } from './adjacency';
 import { createOption, normaliseOption } from './options';
 import { createProject, touch } from './project';
-import { closeRooms, moveRooms as moveDeptRooms, openRooms, packRooms, roomName, roomsOf } from './rooms';
+import { closeRooms, moveRooms as moveDeptRooms, openRooms, packRooms, proportionRoom, roomName, roomsOf, roomsOffSchedule, sizeRoom, turnRoom, withFree } from './rooms';
 import { moveRooms } from './stacking';
 import type { DesignOption, Project, Space } from './types';
 
@@ -72,5 +72,38 @@ describe('departments opened into rooms', () => {
     const open = buildAxon(p, openRooms(p, o, 'L1', 'Teaching'), DEFAULT_AXON).levels[0];
     expect(open.faces.length).toBe(shut.faces.length + 4 * 3); // five boxes instead of one
     expect(open.anchors.filter((a) => a.dept === 'Teaching')).toHaveLength(1);
+  });
+});
+
+describe('reshaping rooms, one or several', () => {
+  const room = { space: 'Class', level: 'L1', n: 0, x: 0, y: 0, w: 10, h: 5 };
+
+  it('keeps the schedule area unless sized freely, about the centre', () => {
+    const a = sizeRoom(room, { w: 5 });
+    expect([a.w, a.h, a.x, a.y]).toEqual([5, 10, 2.5, -2.5]);
+    const f = sizeRoom(withFree(room, true), { w: 12 });
+    expect([f.w, f.h, f.x]).toEqual([12, 5, -1]);
+    const sq = proportionRoom(room, 1);
+    expect(sq.w).toBeCloseTo(Math.sqrt(50), 3);
+    expect(proportionRoom(withFree(room, true), 2).free).toBe(true);
+    expect(turnRoom(room)).toMatchObject({ w: 5, h: 10 });
+    expect(withFree(withFree(room, true), false)).toEqual(room);
+  });
+
+  it('leaves a freely sized room at its size, lists it as off the schedule, and puts it back when locked again', () => {
+    const { p, o } = school();
+    const open = openRooms(p, o, 'L1', 'Teaching');
+    const r0 = open.rooms!.find((r) => r.space === 'Class' && r.n === 0)!;
+    const big = sizeRoom(withFree(r0, true), { w: r0.w + 1 });
+    const withBig = normaliseOption(p, { ...open, rooms: open.rooms!.map((r) => (r === r0 ? big : r)) });
+    const kept = withBig.rooms!.find((r) => r.space === 'Class' && r.n === 0)!;
+    expect(kept.w * kept.h).toBeGreaterThan(50.5);
+    const off = roomsOffSchedule(p, withBig, 'L1');
+    expect(off.map((x) => x.name)).toEqual(['Class 1']);
+    expect(off[0].schedule).toBe(50);
+    const locked = normaliseOption(p, { ...withBig, rooms: withBig.rooms!.map((r) => (r === kept ? withFree(r, false) : r)) });
+    const back = locked.rooms!.find((r) => r.space === 'Class' && r.n === 0)!;
+    expect(back.w * back.h).toBeCloseTo(50, 1);
+    expect(roomsOffSchedule(p, locked)).toEqual([]);
   });
 });

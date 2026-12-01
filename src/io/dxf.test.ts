@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { linesBounds, readDxf } from './dxf';
-import { calibrate, centreOn, checkUnderlays, fromPlan, pdfMetresPerPixel, rotateAbout, snapLines, toPlan } from '../model/underlay';
+import { calibrate, centreOn, checkUnderlays, fromPlan, pageMillimetres, pdfMetresPerPixel, rotateAbout, scaleFromText, sheetName, snapLines, toPlan } from '../model/underlay';
 import { parseProject, serializeProject } from './projectFile';
 import { createProject } from '../model/project';
 import type { Underlay } from '../model/types';
@@ -82,6 +82,22 @@ describe('placing an underlay', () => {
     expect(toPlan(c, 5000, 2500).x).toBeCloseTo(0, 9);
     // 1:100 at one pixel per point: a point is 1/72 inch on paper, 100 times that on the ground
     expect(pdfMetresPerPixel(100, 1)).toBeCloseTo(0.0352778, 6);
+  });
+
+  it('reads a PDF\'s scale from its title block, for the page it\'s on', () => {
+    const a3: [number, number] = [420, 297], a1: [number, number] = [841, 594];
+    expect(sheetName(a3)).toBe('A3 landscape');
+    expect(sheetName([300, 400])).toBeUndefined();
+    // an A1 drawing at 1:100 saved as A3 is 1:200 on the page
+    expect(scaleFromText('Drawing title  Scale 1:100 @ A1  Rev P01', a3)?.paperScale).toBe(200);
+    expect(scaleFromText('1 : 100 @ A1', a1)?.paperScale).toBe(100);
+    expect(scaleFromText('SCALE 1:200 at A3', a3)?.paperScale).toBe(200);
+    expect(scaleFromText('Scale 1:50', a3)?.paperScale).toBe(50);
+    expect(scaleFromText('1:100 @ A1 and 1:500 @ A1', a3)).toBeUndefined(); // two scales: no guess
+    expect(scaleFromText('Ground floor plan', a3)).toBeUndefined();
+    // the page size back from a placed PDF page
+    const mm = pageMillimetres({ px: [4000, 2829], paperScale: 200, scale: pdfMetresPerPixel(200, 4000 / (420 / 25.4 * 72)) })!;
+    expect(mm[0]).toBeCloseTo(420, 1);
   });
 
   it('is saved in the project file, on one line, and read back', () => {

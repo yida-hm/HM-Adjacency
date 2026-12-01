@@ -66,6 +66,7 @@ A made-up example: [test-data/sample-project-blocks.json](../../test-data/sample
 - An option may open departments into their rooms: `openBlocks` lists `"<level id>|<department key>"`, and `rooms[]`
   holds `{ space, level, n, void?, x, y, w, h }`, room `n` (from 0) of space line `space` on that level, a rectangle in
   the same plan metres at the room's net area. `void: true` is the void over a double-height room below.
+  `free: true` means the designer sized it freely, so `w × h` may differ from the schedule's area (a derogation).
 - The department's block is still there, at its grossed-up area, so a button that only reads blocks keeps working.
   Placing the opened rooms as Revit rooms (matched by space and `n`) would be a change to *Blocks from Adjacency*.
 

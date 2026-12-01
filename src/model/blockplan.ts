@@ -354,6 +354,20 @@ export function snapStretch<T extends Rect>(b: T, edge: 'n' | 's' | 'e' | 'w', t
   return stretchBlock(b, edge, best ?? Math.round(to / grid) * grid);
 }
 
+/**
+ * Moves one edge of a rectangle on its own (the area changes; the opposite edge stays put), snapping it to another
+ * edge nearby, else to the grid. For a room sized freely.
+ */
+export function snapStretchFree<T extends Rect>(b: T, edge: 'n' | 's' | 'e' | 'w', to: number, xs: number[], ys: number[], grid: number, tol: number): T {
+  const v = snapValue(to, edge === 'e' || edge === 'w' ? xs : ys, grid, tol);
+  const top = b.y + b.h, right = b.x + b.w;
+  if (edge === 'e') return { ...b, w: round(Math.max(MIN_SIDE, v - b.x)) };
+  if (edge === 'w') { const x = Math.min(v, right - MIN_SIDE); return { ...b, x: round(x), w: round(right - x) }; }
+  if (edge === 'n') return { ...b, h: round(Math.max(MIN_SIDE, v - b.y)) };
+  const y = Math.min(v, top - MIN_SIDE);
+  return { ...b, y: round(y), h: round(top - y) };
+}
+
 /** The other edges a rectangle's sides sit on (to 1 mm), to draw as guides while it's dragged. */
 export function alignedWith(r: Rect, xs: number[], ys: number[]): { xs: number[]; ys: number[] } {
   const on = (v: number, list: number[]) => list.some((e) => Math.abs(e - v) < 1e-3);
@@ -416,12 +430,13 @@ export function alignBlocks(option: DesignOption, level: string, tol = 1.5): { o
  * Edges on a level to snap to: placed blocks and rooms (other than `except`), cores, footprint corners, and the
  * underlay's lines when one is shown (`extra`).
  */
-export function snapEdges(option: DesignOption, level: string, except?: Rect, extra?: { xs: number[]; ys: number[] }): { xs: number[]; ys: number[] } {
+export function snapEdges(option: DesignOption, level: string, except?: Rect | Rect[], extra?: { xs: number[]; ys: number[] }): { xs: number[]; ys: number[] } {
+  const skip = new Set(Array.isArray(except) ? except : except ? [except] : []);
   const xs: number[] = extra ? [...extra.xs] : [], ys: number[] = extra ? [...extra.ys] : [];
   const open = new Set(option.openBlocks ?? []);
   const blocks = (option.blocks ?? []).filter((b) => b.level === level && b.placed && !open.has(`${level}|${b.dept}`));
   for (const r of [...blocks, ...(option.rooms ?? []).filter((x) => x.level === level), ...(option.cores ?? [])]) {
-    if (r === except) continue;
+    if (skip.has(r)) continue;
     xs.push(r.x, r.x + r.w); ys.push(r.y, r.y + r.h);
   }
   for (const p of option.footprints?.[level] ?? []) { xs.push(p.x); ys.push(p.y); }

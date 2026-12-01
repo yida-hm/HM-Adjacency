@@ -1,7 +1,7 @@
 import { useState, type Dispatch } from 'react';
 import { pickFile } from '../io/browserFiles';
 import { readUnderlay } from '../io/underlayImport';
-import { rotateAbout, toPlan } from '../model/underlay';
+import { pageMillimetres, rotateAbout, sheetName, toPlan } from '../model/underlay';
 import type { Point, Project, Underlay } from '../model/types';
 import type { Action } from '../state/store';
 
@@ -20,6 +20,8 @@ export function UnderlayCard({ project, dispatch, level, target, calibrating, on
   const here = all.filter((u) => u.levels.includes(level.id));
   const [pick, setPick] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  /** What was found out bringing the last drawing in (the scale read off a PDF's title block, say). */
+  const [note, setNote] = useState<{ id: string; text: string } | null>(null);
   const u = all.find((x) => x.id === pick && x.levels.includes(level.id)) ?? here[0];
 
   const save = (id: string, fn: (u: Underlay) => Underlay) =>
@@ -29,12 +31,13 @@ export function UnderlayCard({ project, dispatch, level, target, calibrating, on
     if (!file) return;
     setBusy(true);
     try {
-      const nu = await readUnderlay(file, level.id, target, (pages) => {
+      const { underlay: nu, note: n } = await readUnderlay(file, level.id, target, (pages) => {
         const t = window.prompt(`The PDF has ${pages} pages. Which page?`, '1');
         return t === null ? null : Number(t) || 1;
       });
       dispatch({ type: 'update', recipe: (p) => ({ ...p, underlays: [...(p.underlays ?? []), nu] }) });
       setPick(nu.id);
+      setNote(n ? { id: nu.id, text: n } : null);
     } catch (e) { onError(e); } finally { setBusy(false); }
   }
   /** The middle of the drawing on the plan, to turn it about. */
@@ -93,6 +96,13 @@ export function UnderlayCard({ project, dispatch, level, target, calibrating, on
                 onChange={(e) => { const n = Number(e.target.value); if (n > 0) { const c = middle(u); save(u.id, (x) => { const f = n / (x.paperScale ?? n); return { ...x, paperScale: n, scale: x.scale * f, x: c.x + (x.x - c.x) * f, y: c.y + (x.y - c.y) * f }; }); } }} />
             </label>
           ) : null}
+          {u.paperScale && (() => {
+            const mm = pageMillimetres(u);
+            if (!mm) return null;
+            return <div className="stat"><span>Page</span><b>{sheetName(mm) ?? `${Math.round(mm[0])} × ${Math.round(mm[1])} mm`}</b></div>;
+          })()}
+          {note?.id === u.id && <p className="small-note">{note.text}</p>}
+          {u.paperScale && note?.id !== u.id && <p className="small-note">1:n is the scale on this page's paper size: an A1 drawing at 1:100 saved as an A3 PDF is 1:200.</p>}
           <div className="acts">
             <button className={`btn small${calibrating === u.id ? ' primary' : ''}`} onClick={() => onCalibrate(calibrating === u.id ? null : u.id)}
               title="Click two points on the drawing a known distance apart, then type the distance">{calibrating === u.id ? 'Click two points…' : 'Scale from two points'}</button>
