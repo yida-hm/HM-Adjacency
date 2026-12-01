@@ -9,7 +9,8 @@ decision changes, change it here and say why.
 - A general tool with school presets; school knowledge lives in presets (data), not code (Q3).
 - TypeScript, React, Vite, d3-force (Q15). Works offline after the first load (Q25).
 - Hosted on GitHub Pages from a public repo `HM-Adjacency`, built by a GitHub Action on push to `main` (Q14, Q16,
-  Q25). Styled like the Site Visit app.
+  Q25). Styled like the Site Visit app. For the office trial the published site is locked behind one shared
+  password; the app is encrypted, but the code stays public (README, *Trial password*).
 - Data never leaves the machine: files are opened locally and everything produced is a download (Q24).
 - The Revit side is new pyRevit buttons in the Accommodation panel in HML-Tools, not the Revit MCP (Q23, Q41).
 - **Build order, one stage fully at a time (Q8, Q32):** inputs → matrix → bubbles → stacking → block plan → axon → Revit.

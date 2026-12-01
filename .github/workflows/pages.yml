@@ -1,4 +1,6 @@
 # Tests, builds and publishes the app to GitHub Pages on every push to main (design decision Q16).
+# The site is locked behind the trial password in the SITE_PASSWORD repository secret. Without that secret the build
+# stops and nothing is published. After changing the secret, run this workflow again (Actions > Run workflow).
 name: Publish to GitHub Pages
 
 on:
@@ -26,7 +28,9 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test
-      - run: npm run build
+      - run: npm run build:locked
+        env:
+          SITE_PASSWORD: ${{ secrets.SITE_PASSWORD }}
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
         with:

@@ -32,6 +32,7 @@ npm install
 npm run dev        # http://localhost:5178
 npm test           # unit tests (Vitest)
 npm run build      # production build into dist/
+npm run build:locked  # the build behind the trial password, as published (see Hosting)
 ```
 
 **`node_modules` lives outside OneDrive.** In this folder `node_modules` is a junction to
@@ -211,6 +212,17 @@ one dialog for every stage and download:
 - Labels are dark with a white halo, so they read on pale and dark colours alike. Greyscale with one or two
   departments picked out in colour is useful for talking a client through one part of the brief.
 
+## Light and dark
+
+The round button in the top bar sets the look: *Match this computer* (the default, which follows the computer's own
+light or dark setting and changes with it), *Light* or *Dark*.
+
+- It's each person's choice, kept in their browser ([src/ui/theme.ts](src/ui/theme.ts)), not saved in the project file.
+- In dark, the drawings (bubbles, block plan, axon) stay on a white sheet, because their colours are drawn in and that
+  is how they download. Downloads look the same in either theme.
+- The colours are CSS variables in [src/styles.css](src/styles.css): `:root` for light, `:root[data-theme="dark"]`
+  for dark. A new colour in the stylesheet needs a value in both. The trial sign-in page follows the same choice.
+
 ## The project file
 
 `<Project name> - HM Adjacency.json`, `format: "hm-adjacency"`, version 1:
@@ -247,7 +259,37 @@ dismissedSuggestions?, presetsApplied?, bb103?, revit?
 
 ## Hosting
 
-The plan is GitHub Pages from a public `HM-Adjacency` repo, published by a GitHub Action, like the Site Visit
-app. Neither is set up yet. A public repo means the app's code and anything bundled with it can be seen by
-anyone, so the practice's adjacency preset stays out of the bundle (it's opened as a file). Check with IT
-before office-wide use.
+The app is on GitHub Pages at <https://yida-hm.github.io/HM-Adjacency/>, published from the public
+`yida-hm/HM-Adjacency` repo by [.github/workflows/pages.yml](.github/workflows/pages.yml) on every push to `main`.
+A public repo means the app's code and anything bundled with it can be seen by anyone, so the practice's
+adjacency preset stays out of the bundle (it's opened as a file). Check with IT before office-wide use.
+
+### Trial password
+
+While the tool is on trial, the published site opens only with a shared password.
+
+- **How it works.** `npm run build:locked` builds the app as one JS file and one CSS file, with the fonts and
+  images inside them. [scripts/password-gate.mjs](scripts/password-gate.mjs) then encrypts both into
+  `app-<hash>.bin` (AES-GCM, with a key made from the password by PBKDF2) and turns `index.html` into a sign-in
+  page. Without the password, the site has nothing to read or run.
+- **What it doesn't do.** It doesn't hide the code: the repo is public, so anyone can build the app from it. It
+  doesn't tell people apart either, because everyone shares one password. Both need different hosting.
+- **Setting or changing the password.** The password is the `SITE_PASSWORD` repository secret: on GitHub,
+  Settings → Secrets and variables → Actions. Or from a terminal (it asks for the password without showing it):
+
+  ```powershell
+  & "$env:LOCALAPPDATA\Programs\gh\bin\gh.exe" secret set SITE_PASSWORD -R yida-hm/HM-Adjacency
+  ```
+
+  Then publish again: push to `main`, or Actions → *Publish to GitHub Pages* → *Run workflow*. Without the
+  secret, the build stops and nothing is published.
+- **Signing in.** Colleagues who tick *Remember me on this computer* stay signed in through later updates,
+  until the password changes. Adding `?signout` to the address (`…/HM-Adjacency/?signout`) forgets it.
+  Autosave and project files work as before, and nothing anyone enters is sent anywhere.
+- **Trying the locked site on this PC:**
+
+  ```powershell
+  $env:SITE_PASSWORD = "a test password"; npm run build:locked; npm run preview
+  ```
+
+- **Removing it.** In the workflow, change `npm run build:locked` back to `npm run build` and delete its `env` lines.
