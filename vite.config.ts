@@ -11,7 +11,7 @@ export default defineConfig(({ mode }) => ({
   server: { port: 5178 },
   build: mode === 'locked'
     ? {
-        assetsInlineLimit: () => true, modulePreload: false, chunkSizeWarningLimit: 2000,
+        assetsInlineLimit: () => true, modulePreload: false, chunkSizeWarningLimit: 4000,
         rolldownOptions: { output: { codeSplitting: false } },
       }
     : {},

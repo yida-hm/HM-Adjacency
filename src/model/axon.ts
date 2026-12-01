@@ -1,6 +1,8 @@
 import { buildGraph, freshLayout } from './bubbles';
-import { cornerRadius, roundedOutline } from './blockplan';
+import { cornerRadius, rectPoints, roundedOutline } from './blockplan';
+import { isOpen, roomsOf } from './rooms';
 import { blockArea, summarise, type DeptOnLevel } from './stacking';
+import { drawingStyle, filletOutline, footprintStyle, outlineColour } from './styles';
 import type { AxonSettings, Block, DesignOption, Point, Project } from './types';
 
 /**
@@ -24,6 +26,8 @@ export interface Face {
   opacity?: number;
   /** Openings in the face (a slab with a void over a double-height space below). */
   holes?: XY[][];
+  /** Dashed edges (the upper part of a double-height space, drawn see-through in the exploded view). */
+  dash?: string;
 }
 
 export interface LevelScene {
@@ -32,8 +36,8 @@ export interface LevelScene {
   /** Height and gross, for the level's tag. */
   sub: string;
   faces: Face[];
-  /** Top centre of each department's block (or disc) on this level, for labels on leaders. */
-  anchors: { dept: string; at: XY }[];
+  /** Top centre of each department's block (or disc) on this level, for labels on leaders, and its area. */
+  anchors: { dept: string; at: XY; area?: number }[];
   /** Where the level's tag goes: the right-most point of its slab. */
   tag: XY;
   /** Dashed alignment lines up to the next level, drawn before it so it covers their far ends. */
@@ -82,12 +86,26 @@ export function projector(settings: Pick<AxonSettings, 'corner' | 'projection'>,
 
 type Box = {
   p0: number; p1: number; q0: number; q1: number; z0: number; z1: number; fill: string; stroke: string; dept?: string;
+  strokeWidth?: number;
+  opacity?: number;
+  /** The upper storeys of a double-height space, drawn see-through with dashed edges. */
+  ghost?: boolean;
+  area?: number;
   /** A block with rounded corners: its outline in (p, q). */
   outline?: XY[];
 };
 
 function boxFaces(b: Box, toScreen: (p: number, q: number, z: number) => XY): Face[] {
-  if (b.outline) return roundedFaces(b, b.outline, toScreen);
+  const faces = b.outline ? roundedFaces(b, b.outline, toScreen) : squareFaces(b, toScreen);
+  for (const f of faces) {
+    if (b.opacity !== undefined && b.opacity < 1) f.opacity = b.opacity;
+    if (b.strokeWidth !== undefined && f.stroke === b.stroke) f.strokeWidth = b.strokeWidth;
+    if (b.ghost) { f.dash = '4 3'; f.stroke = shade(b.fill, 0.55); f.strokeWidth = 0.9; }
+  }
+  return faces;
+}
+
+function squareFaces(b: Box, toScreen: (p: number, q: number, z: number) => XY): Face[] {
   const s = (p: number, q: number, z: number) => toScreen(p, q, z);
   const side = b.fill === '#ffffff' ? '#e9edf1' : shade(b.fill, 0.78);
   const front = b.fill === '#ffffff' ? '#d8dee5' : shade(b.fill, 0.62);
@@ -233,6 +251,12 @@ export function buildAxon(project: Project, option: DesignOption, settings: Axon
   const maxExplode = explodeLimit(autoExplode);
   const explode = explodeOverride ?? Math.min(settings.explode ?? autoExplode, maxExplode);
 
+  const style = drawingStyle(project.styles?.axon, 'axon');
+  const slabStyle = footprintStyle(project.styles?.footprint);
+  const edge = (fill: string) => (style.outline === 'none' ? 'none' : outlineColour(style, fill));
+  const exploded = explode > 0;
+  /** The upper storeys of double-height blocks, by level index, for the exploded view. */
+  const ghosts: { r: Block; radius: number; fill: string }[][] = [];
   const levels: LevelScene[] = [];
   const guides: [XY, XY][] = [];
   const depts = new Set<string>();
@@ -278,18 +302,44 @@ export function buildAxon(project: Project, option: DesignOption, settings: Axon
       for (const b of placed.filter((x) => x.level === level.id)) {
         const d = row.depts.find((x) => x.dept === b.dept);
         const radius = cornerRadius(option, b);
+        const fill = colour.get(b.dept) ?? '#999999';
+        if (isOpen(option, level.id, b.dept)) {
+          // Opened into rooms: each room a box as tall as its space rises (or the block's own setting), voids cut out.
+          const rooms = roomsOf(project, option, level.id, b.dept);
+          let biggest: Box | undefined;
+          for (const r of rooms) {
+            if (r.void) { holes.push(rectPoints(r)); continue; }
+            const span = b.storeys ?? option.spans?.[r.space] ?? 1;
+            const n = Math.max(1, Math.min(Math.round(span), option.levels.length - i));
+            const tall = exploded ? level.height : summary.levels.slice(i, i + n).reduce((s, x) => s + x.level.height, 0);
+            const box = { ...toBox(r, fill, edge(fill), undefined, 0, base + tall - SLAB), strokeWidth: style.outlineWidth, opacity: style.opacity };
+            boxes.push(box);
+            if (!biggest || r.w * r.h > (biggest.p1 - biggest.p0) * (biggest.q1 - biggest.q0)) biggest = box;
+            if (exploded) for (let k = 1; k < n; k++) (ghosts[i + k] ??= []).push({ r: { ...b, ...r, x: r.x, y: r.y, w: r.w, h: r.h }, radius: 0, fill });
+          }
+          if (biggest) { biggest.dept = b.dept; biggest.area = b.w * b.h; depts.add(b.dept); }
+          continue;
+        }
         if (isVoidOnly(d)) { holes.push(roundedOutline(b, radius)); continue; }
-        // A double-height block stands as tall as the storeys it rises through.
+        // A double-height block rises through the storeys above. Assembled, it's one tall block; exploded, each
+        // storey is drawn on its own floor, the upper ones see-through in the void.
         const n = blockStoreys(option, b, d, i);
-        const tall = summary.levels.slice(i, i + n).reduce((s, r) => s + r.level.height, 0);
-        boxes.push(toBox(b, colour.get(b.dept) ?? '#999999', '#ffffff', b.dept, radius, base + tall - SLAB));
+        const tall = exploded ? level.height : summary.levels.slice(i, i + n).reduce((s, r) => s + r.level.height, 0);
+        const box = toBox(b, fill, edge(fill), b.dept, radius, base + tall - SLAB);
+        boxes.push({ ...box, strokeWidth: style.outlineWidth, opacity: style.opacity, area: b.w * b.h });
+        if (exploded) for (let k = 1; k < n; k++) (ghosts[i + k] ??= []).push({ r: b, radius, fill });
         depts.add(b.dept);
       }
-      if (outline) faces.push(...slabFaces(outline, base, pq, toScreen, holes));
+      for (const g of ghosts[i] ?? []) boxes.push({ ...toBox(g.r, g.fill, g.fill, undefined, g.radius), ghost: true, opacity: 0.35 });
+      if (outline && slabStyle.axon !== 'hide') {
+        const slab = slabFaces(filletOutline(outline, slabStyle.radius), base, pq, toScreen, holes);
+        if (slabStyle.axonOpacity < 1) for (const f of slab) f.opacity = slabStyle.axonOpacity;
+        faces.push(...slab);
+      }
       for (const c of cores) boxes.push(toBox(c, '#ffffff', '#5b6670', undefined, Math.max(0, Math.min(c.radius ?? 0, c.w / 2, c.h / 2))));
       for (const b of depthOrder(boxes)) {
         faces.push(...boxFaces(b, toScreen));
-        if (b.dept) anchors.push({ dept: b.dept, at: toScreen((b.p0 + b.p1) / 2, (b.q0 + b.q1) / 2, b.z1) });
+        if (b.dept) anchors.push({ dept: b.dept, at: toScreen((b.p0 + b.p1) / 2, (b.q0 + b.q1) / 2, b.z1), area: b.area });
       }
     }
 

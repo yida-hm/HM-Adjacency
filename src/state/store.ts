@@ -3,7 +3,8 @@ import { parseProject, serializeProject } from '../io/projectFile';
 import { setRating } from '../model/adjacency';
 import { normaliseOptions } from '../model/options';
 import { createProject, newManualSpace, touch } from '../model/project';
-import type { Adjacency, BubbleLayout, EndRef, Project, Rating, Space } from '../model/types';
+import { loadUnderlays, saveUnderlays } from '../io/underlayStore';
+import type { Adjacency, BubbleLayout, EndRef, Project, Rating, Space, Underlay } from '../model/types';
 
 const AUTOSAVE_KEY = 'hm-adjacency:autosave';
 const SAVED_KEY = 'hm-adjacency:last-download';
@@ -21,6 +22,8 @@ export type Action =
   | { type: 'acceptSuggestions'; items: { a: EndRef; b: EndRef; rating: Rating; note: string }[] }
   | { type: 'dismissSuggestions'; keys: string[] }
   | { type: 'setBubbles'; bubbles: BubbleLayout }
+  /** The autosaved underlays, read back from this browser after the page opens (not a change to the project). */
+  | { type: 'restoreUnderlays'; underlays: Underlay[] }
   /** Any other change, as a function of the project (options, levels, grossing, blocks…). */
   | { type: 'update'; recipe: (project: Project) => Project };
 
@@ -61,6 +64,8 @@ function apply(project: Project, action: Action): Project {
       return touch({ ...project, dismissedSuggestions: [...new Set([...(project.dismissedSuggestions ?? []), ...action.keys])] });
     case 'setBubbles':
       return touch({ ...project, bubbles: action.bubbles });
+    case 'restoreUnderlays':
+      return project.underlays?.length ? project : { ...project, underlays: action.underlays };
     case 'update':
       return touch(action.recipe(project));
   }
@@ -85,10 +90,21 @@ export function useProjectStore() {
 
   useEffect(() => {
     const t = window.setTimeout(() => {
-      try { localStorage.setItem(AUTOSAVE_KEY, serializeProject(project)); } catch { /* storage full: downloads still work */ }
+      // The underlays go to IndexedDB (localStorage is too small for a drawing); the rest to localStorage.
+      try { localStorage.setItem(AUTOSAVE_KEY, serializeProject({ ...project, underlays: undefined })); } catch { /* storage full: downloads still work */ }
     }, 300);
     return () => window.clearTimeout(t);
   }, [project]);
+
+  const underlaysRead = useRef(false);
+  useEffect(() => {
+    loadUnderlays().then((u) => { underlaysRead.current = true; if (u?.length) dispatch({ type: 'restoreUnderlays', underlays: u }); });
+  }, []);
+  useEffect(() => {
+    if (!underlaysRead.current) return; // don't wipe the stored ones before they've been read back
+    const t = window.setTimeout(() => { void saveUnderlays(project.underlays); }, 500);
+    return () => window.clearTimeout(t);
+  }, [project.underlays]);
 
   const markDownloaded = useCallback(() => {
     savedAt.current = project.updatedAt;

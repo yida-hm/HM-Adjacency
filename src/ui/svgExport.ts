@@ -29,7 +29,7 @@ function forEditors(el: SVGSVGElement) {
   });
 }
 
-export function svgMarkup(svg: SVGSVGElement, w: number, h: number, title?: string): string {
+export function svgMarkup(svg: SVGSVGElement, w: number, h: number, title?: string, background: 'white' | 'transparent' = 'white'): string {
   const el = svg.cloneNode(true) as SVGSVGElement;
   el.querySelectorAll('[data-ui]').forEach((x) => x.remove());
   el.querySelectorAll('[data-dim]').forEach((x) => x.removeAttribute('opacity'));
@@ -44,7 +44,7 @@ export function svgMarkup(svg: SVGSVGElement, w: number, h: number, title?: stri
   el.setAttribute('style', 'font-variant-ligatures: no-common-ligatures');
   const bg = document.createElementNS(ns, 'rect');
   bg.setAttribute('width', String(w)); bg.setAttribute('height', String(h)); bg.setAttribute('fill', '#fff');
-  el.insertBefore(bg, el.firstChild);
+  if (background === 'white') el.insertBefore(bg, el.firstChild);
   if (title) {
     const t = document.createElementNS(ns, 'text');
     t.setAttribute('x', '16'); t.setAttribute('y', '26'); t.setAttribute('font-size', '15');
@@ -55,13 +55,13 @@ export function svgMarkup(svg: SVGSVGElement, w: number, h: number, title?: stri
   return new XMLSerializer().serializeToString(el);
 }
 
-export function downloadSvg(svg: SVGSVGElement, w: number, h: number, title: string, fileName: string) {
-  download(`${fileName}.svg`, svgMarkup(svg, w, h, title), 'image/svg+xml');
+export function downloadSvg(svg: SVGSVGElement, w: number, h: number, title: string, fileName: string, background: 'white' | 'transparent' = 'white') {
+  download(`${fileName}.svg`, svgMarkup(svg, w, h, title, background), 'image/svg+xml');
 }
 
 /** At twice the screen resolution. */
-export async function downloadPng(svg: SVGSVGElement, w: number, h: number, title: string, fileName: string) {
-  const url = URL.createObjectURL(new Blob([svgMarkup(svg, w, h, title)], { type: 'image/svg+xml' }));
+export async function downloadPng(svg: SVGSVGElement, w: number, h: number, title: string, fileName: string, background: 'white' | 'transparent' = 'white') {
+  const url = URL.createObjectURL(new Blob([svgMarkup(svg, w, h, title, background)], { type: 'image/svg+xml' }));
   try {
     const img = new Image();
     await new Promise<void>((resolve, reject) => {

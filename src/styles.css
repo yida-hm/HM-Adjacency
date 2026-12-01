@@ -532,3 +532,14 @@ svg.matrix.example { margin: 6px 0 4px; }
 .shape-acts { display: flex; align-items: center; gap: 6px; margin: 4px 0 2px; }
 .shape-acts .seg { flex: 1; margin: 0; }
 .shape-acts .seg button { padding: 4px 2px; font-variant-numeric: tabular-nums; }
+
+/* ---- Style menu (bubbles, axon) and the footprint's look ---- */
+.menu-list.style-panel { min-width: 310px; padding: 12px 14px; }
+.style-panel button, .style-panel .seg button { display: inline-block; width: auto; text-align: center; }
+.style-panel .seg button { padding: 4px 9px; }
+.style-panel b { display: inline; color: inherit; }
+.style-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 6px 0; font-size: 13px; color: var(--ink-2); }
+.style-rows { margin-top: 8px; border-top: 1px solid var(--hair); padding-top: 6px; }
+.style-rows input[type=color] { width: 38px; height: 24px; padding: 0; border: 1px solid var(--line); border-radius: 4px; background: none; }
+.look summary { cursor: pointer; font-size: 13px; color: var(--blue); margin-top: 4px; }
+.layer-list { max-height: 220px; overflow: auto; margin-top: 4px; font-size: 12.5px; }

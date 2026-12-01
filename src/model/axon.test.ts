@@ -100,10 +100,17 @@ describe('heights and the explode range', () => {
 
   it('stands a double-height block through both storeys and cuts its void out of the slab above', () => {
     const { p, o } = hallProject();
+    // assembled: one block two storeys tall
+    const together = buildAxon(p, o, DEFAULT_AXON, 0).levels[0].anchors.find((a) => a.dept === 'Hall')!;
+    const flat = buildAxon(p, hallProject(1).o, DEFAULT_AXON, 0).levels[0].anchors.find((a) => a.dept === 'Hall')!;
+    expect(flat.at[1] - together.at[1]).toBeCloseTo(o.levels[1].height, 6); // a storey taller
+    // exploded: one storey on the ground floor, the upper storey see-through (dashed) on the first floor
     const s = buildAxon(p, o, DEFAULT_AXON);
     const hall = s.levels[0].anchors.find((a) => a.dept === 'Hall')!;
-    const flat = buildAxon(p, hallProject(1).o, DEFAULT_AXON).levels[0].anchors.find((a) => a.dept === 'Hall')!;
-    expect(flat.at[1] - hall.at[1]).toBeCloseTo(o.levels[1].height, 6); // a storey taller
+    const flatApart = buildAxon(p, hallProject(1).o, DEFAULT_AXON).levels[0].anchors.find((a) => a.dept === 'Hall')!;
+    expect(hall.at[1]).toBeCloseTo(flatApart.at[1], 6);
+    expect(s.levels[1].faces.filter((f) => f.dash && f.opacity === 0.35)).toHaveLength(3);
+    expect(s.levels[0].faces.some((f) => f.dash)).toBe(false);
     expect(s.levels[1].anchors.map((a) => a.dept)).toEqual(['Class']); // the void isn't a block
     expect(s.levels[1].faces.some((f) => f.holes?.length === 1)).toBe(true);
     const summary = summarise(p, o);

@@ -1,10 +1,16 @@
 import { normaliseHex, paletteById, PALETTES } from '../model/palettes';
 import { syncDepartments } from '../model/project';
+import { checkStyles } from '../model/styles';
+import { checkUnderlays } from '../model/underlay';
 import { LINE_TYPES, type Adjacency, type AxonSettings, type BubbleLayout, type Department, type DesignOption, type Project, type Space } from '../model/types';
 
 /** The project file: one JSON file that is both what you save and what the Revit button reads. */
 export function serializeProject(project: Project): string {
-  return JSON.stringify(project, null, 2);
+  // Underlays (thousands of line coordinates, or a picture) are written on one line at the end, not one number a line.
+  const { underlays, ...rest } = project;
+  const head = JSON.stringify(rest, null, 2);
+  if (!underlays?.length) return head;
+  return `${head.slice(0, head.lastIndexOf('}')).trimEnd()},\n  "underlays": ${JSON.stringify(underlays)}\n}`;
 }
 
 export function projectFileName(project: Project): string {
@@ -40,6 +46,8 @@ export function parseProject(json: string): Project {
     options: checkOptions(p.options),
     activeOption: typeof p.activeOption === 'string' ? p.activeOption : undefined,
     axon: p.axon && typeof p.axon === 'object' ? checkAxon(p.axon) : undefined,
+    styles: checkStyles(p.styles),
+    underlays: checkUnderlays(p.underlays),
     palette: PALETTES.some((x) => x.id === p.palette) ? p.palette : undefined,
     departments: syncDepartments(checkDepartments(p.departments), spaces, paletteById(p.palette)),
     spaces,
@@ -98,6 +106,11 @@ function checkOptions(raw: unknown): DesignOption[] | undefined {
       option.blocks = o.blocks.filter((b) => b && typeof b.dept === 'string' && typeof b.level === 'string' && isRect(b))
         .map((b) => ({ dept: b.dept, level: b.level, x: b.x, y: b.y, w: b.w, h: b.h, ...(b.placed ? { placed: true } : {}), ...(num(b.radius) && b.radius >= 0 ? { radius: b.radius } : {}), ...(num(b.storeys) && b.storeys >= 1 ? { storeys: Math.round(b.storeys) } : {}) }));
     }
+    if (Array.isArray(o.openBlocks)) option.openBlocks = o.openBlocks.filter((k) => typeof k === 'string');
+    if (Array.isArray(o.rooms)) {
+      option.rooms = o.rooms.filter((r) => r && typeof r.space === 'string' && typeof r.level === 'string' && num(r.n) && isRect(r))
+        .map((r) => ({ space: r.space, level: r.level, n: Math.round(r.n), ...(r.void ? { void: true } : {}), x: r.x, y: r.y, w: r.w, h: r.h }));
+    }
     if (Array.isArray(o.cores)) {
       option.cores = o.cores.filter((c) => c && typeof c.id === 'string' && (c.kind === 'stair' || c.kind === 'lift') && isRect(c))
         .map((c) => ({
@@ -123,6 +136,9 @@ function checkAxon(a: Partial<AxonSettings>): AxonSettings {
     projection: a.projection === 'planometric' ? 'planometric' : 'iso',
     show: a.show === 'bubbles' ? 'bubbles' : 'blocks',
     ...(a.labelAt && typeof a.labelAt === 'object' ? { labelAt: checkLabelAt(a.labelAt) } : {}),
+    ...(a.leader === 'straight' || a.leader === 'elbow' ? { leader: a.leader } : {}),
+    ...(a.leaderEnd && typeof a.leaderEnd === 'object' ? { leaderEnd: checkLabelAt(a.leaderEnd) } : {}),
+    ...(a.leaderBend && typeof a.leaderBend === 'object' ? { leaderBend: checkLabelAt(a.leaderBend) } : {}),
   };
 }
 

@@ -2,6 +2,8 @@ import type { Simulation } from 'd3-force';
 import { ColoursButton } from './ColoursDialog';
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type PointerEvent } from 'react';
 import { downloadPng as savePng, downloadSvg as saveSvg } from './svgExport';
+import { StyleMenu } from './StyleMenu';
+import { drawingStyle, outlineColour } from '../model/styles';
 import { endLabel, RATING_LABEL, refId } from '../model/adjacency';
 import {
   AVOID_MIN_GAP, buildGraph, checkLinks, createSimulation, ESSENTIAL_MAX_GAP, freshLayout, HULL_PAD, needsSettle, outline,
@@ -37,6 +39,7 @@ export function BubblesView({ project, dispatch, onError }: Props) {
   const [fresh, setFresh] = useState(0);
   const [sel, setSel] = useState<Selection>(null);
   const [showAvoid, setShowAvoid] = useState(false);
+  const style = drawingStyle(project.styles?.bubbles);
   // Adjacency lines over the bubbles (easier to see) or under them; remembered in this browser.
   const [linesOnTop, setLinesOnTopState] = useState(() => localStorage.getItem(LINES_KEY) !== 'under');
   const setLinesOnTop = (on: boolean) => {
@@ -188,10 +191,10 @@ export function BubblesView({ project, dispatch, onError }: Props) {
   const fileBase = `${(project.info.name || 'Untitled project').replace(/[\\/:*?"<>|]+/g, '-').trim()} - bubble diagram`;
   const exportTitle = `${project.info.name} · Bubble diagram`;
   function downloadSvg() {
-    try { saveSvg(svgRef.current!, size.w, size.h, exportTitle, fileBase); } catch (e) { onError(e); }
+    try { saveSvg(svgRef.current!, size.w, size.h, exportTitle, fileBase, style.background); } catch (e) { onError(e); }
   }
   async function downloadPng() {
-    try { await savePng(svgRef.current!, size.w, size.h, exportTitle, fileBase); } catch (e) { onError(e); }
+    try { await savePng(svgRef.current!, size.w, size.h, exportTitle, fileBase, style.background); } catch (e) { onError(e); }
   }
 
   // ---- what to draw ----
@@ -222,8 +225,8 @@ export function BubblesView({ project, dispatch, onError }: Props) {
         const dim = !related(c);
         return (
           <g key={c.link.key} opacity={dim ? 0.15 : 1} data-dim={dim || undefined}>
-            {linesOnTop && <line {...at} stroke="#fff" strokeWidth={st.width + 2.5} strokeDasharray={st.dash} strokeLinecap="round" opacity={0.85} />}
-            <line {...at} stroke={st.colour} strokeWidth={st.width} strokeDasharray={st.dash} strokeLinecap="round" />
+            {linesOnTop && <line {...at} stroke="#fff" strokeWidth={st.width * style.lineScale + 2.5} strokeDasharray={st.dash} strokeLinecap="round" opacity={0.85} />}
+            <line {...at} stroke={st.colour} strokeWidth={st.width * style.lineScale} strokeDasharray={st.dash} strokeLinecap="round" />
           </g>
         );
       })}
@@ -324,6 +327,7 @@ export function BubblesView({ project, dispatch, onError }: Props) {
           <button className="btn small quiet" onClick={startAgain}>Start again</button>
           <span className="sep" />
           <ColoursButton />
+          <StyleMenu project={project} dispatch={dispatch} kind="bubbles" />
           <button className="btn small" onClick={() => setView(null)} disabled={!view}>Fit</button>
           <button className="btn small" onClick={downloadSvg} disabled={!graph.nodes.length}>SVG</button>
           <button className="btn small" onClick={downloadPng} disabled={!graph.nodes.length}>PNG</button>
@@ -353,8 +357,9 @@ export function BubblesView({ project, dispatch, onError }: Props) {
               {graph.nodes.map((n) => (
                 <g key={n.id} onPointerDown={(e) => downNode(e, n)} style={{ cursor: 'grab' }}>
                   <circle
-                    cx={X(n.x)} cy={Y(n.y)} r={n.r * v.k} fill={n.colour} fillOpacity={n.kind === 'dept' ? 0.9 : 0.85}
-                    stroke={n.existing ? C.ink : '#fff'} strokeWidth={n.existing ? 1.5 : 1.2} strokeDasharray={n.existing ? '4 3' : undefined}
+                    cx={X(n.x)} cy={Y(n.y)} r={n.r * v.k} fill={n.colour} fillOpacity={n.kind === 'dept' ? style.opacity : style.opacity * 0.95}
+                    stroke={n.existing ? C.ink : style.outline === 'none' ? 'none' : outlineColour(style, n.colour)}
+                    strokeWidth={n.existing ? Math.max(1.5, style.outlineWidth) : style.outlineWidth} strokeDasharray={n.existing ? '4 3' : undefined}
                   />
                   <title>{nodeTip(n)}</title>
                 </g>
@@ -362,7 +367,7 @@ export function BubblesView({ project, dispatch, onError }: Props) {
             </g>
             {linesOnTop && lineLayer}
             <g id="Bubble-labels">
-              {graph.nodes.map((n) => <BubbleLabel key={n.id} n={n} r={n.r * v.k} cx={X(n.x)} cy={Y(n.y)} />)}
+              {graph.nodes.map((n) => <BubbleLabel key={n.id} n={n} r={n.r * v.k} cx={X(n.x)} cy={Y(n.y)} scale={style.textScale} areas={style.areas} />)}
             </g>
             {pinned.map((n) => (
               <circle key={`pin-${n.id}`} data-ui cx={X(n.x)} cy={Y(n.y) - n.r * v.k} r={4} fill="#fff" stroke={C.navy} strokeWidth={1.5} pointerEvents="none" />
@@ -371,7 +376,7 @@ export function BubblesView({ project, dispatch, onError }: Props) {
             {selCheck && [selCheck.from, selCheck.to].map((n) => (
               <circle key={`sel-${n.id}`} data-ui cx={X(n.x)} cy={Y(n.y)} r={n.r * v.k + 3} fill="none" stroke={C.navy} strokeWidth={2.5} pointerEvents="none" />
             ))}
-            {groups.map((g) => <HullLabel key={`l-${g.id}`} shape={g} X={X} Y={Y} k={v.k} />)}
+            {groups.map((g) => <HullLabel key={`l-${g.id}`} shape={g} X={X} Y={Y} k={v.k} scale={style.textScale} areas={style.areas} />)}
             {size.h > 0 && (
               <g transform={`translate(16 ${size.h - 18})`} pointerEvents="none">
                 <line x1={0} y1={0} x2={scale * v.k} y2={0} stroke={C.ink} strokeWidth={2} />
@@ -401,23 +406,23 @@ function Hull({ shape, X, Y, k, onDown }: { shape: Shape; X: (x: number) => numb
   );
 }
 
-function HullLabel({ shape, X, Y, k }: { shape: Shape; X: (x: number) => number; Y: (y: number) => number; k: number }) {
+function HullLabel({ shape, X, Y, k, scale = 1, areas = true }: { shape: Shape; X: (x: number) => number; Y: (y: number) => number; k: number; scale?: number; areas?: boolean }) {
   const c = outline(shape);
   const top = Math.min(...shape.nodes.map((n) => Y(n.y) - (n.r + HULL_PAD) * k));
   return (
-    <text x={X(c.x)} y={top - 6} textAnchor="middle" fontSize={13} fontWeight={700} fill={C.ink}
+    <text x={X(c.x)} y={top - 6} textAnchor="middle" fontSize={13 * scale} fontWeight={700} fill={C.ink}
       stroke="#fff" strokeWidth={3.5} strokeLinejoin="round" paintOrder="stroke" pointerEvents="none">
-      {splitDeptKey(refId(shape.id))[1]} <tspan fontWeight={400} fill={C.sub}>{m2(shape.area)}</tspan>
+      {splitDeptKey(refId(shape.id))[1]}{areas && <tspan fontWeight={400} fill={C.sub}> {m2(shape.area)}</tspan>}
     </text>
   );
 }
 
-function BubbleLabel({ n, r, cx, cy }: { n: BubbleNode; r: number; cx: number; cy: number }) {
-  if (r < 13) return null;
-  const fs = n.kind === 'dept' ? Math.min(15, Math.max(11.5, r / 5)) : Math.min(13, Math.max(10.5, r / 5));
+function BubbleLabel({ n, r, cx, cy, scale = 1, areas = true }: { n: BubbleNode; r: number; cx: number; cy: number; scale?: number; areas?: boolean }) {
+  if (r < 13 / Math.max(0.6, scale)) return null;
+  const fs = scale * (n.kind === 'dept' ? Math.min(15, Math.max(11.5, r / 5)) : Math.min(13, Math.max(10.5, r / 5)));
   const maxChars = Math.max(4, Math.floor((r * 1.75) / (fs * 0.56)));
   const lines = wrap(n.label, maxChars, r > 46 ? 3 : r > 26 ? 2 : 1);
-  const showArea = r > 22;
+  const showArea = areas && r > 22;
   const lh = fs * 1.15;
   const total = lines.length + (showArea ? 1 : 0);
   const y0 = cy - ((total - 1) * lh) / 2 + fs * 0.35;

@@ -1,6 +1,7 @@
 import { endDepartment, spaceIndex } from './adjacency';
 import { AVOID_MIN_GAP, ESSENTIAL_MAX_GAP } from './bubbles';
 import { blockArea, essentialsBetweenFloors, summarise, type FloorLink, type StackingSummary } from './stacking';
+import { deptShapes, shapesGap } from './rooms';
 import type { Block, Core, DesignOption, Point, Project, Rating } from './types';
 
 /**
@@ -411,10 +412,15 @@ export function alignBlocks(option: DesignOption, level: string, tol = 1.5): { o
   return { option: { ...option, blocks: (option.blocks ?? []).map((b) => out.get(b) ?? b) }, moved };
 }
 
-/** Edges on a level to snap to: blocks (other than `except`), cores and footprint corners. */
-export function snapEdges(option: DesignOption, level: string, except?: Rect): { xs: number[]; ys: number[] } {
-  const xs: number[] = [], ys: number[] = [];
-  for (const r of [...(option.blocks ?? []).filter((b) => b.level === level && b.placed), ...(option.cores ?? [])]) {
+/**
+ * Edges on a level to snap to: placed blocks and rooms (other than `except`), cores, footprint corners, and the
+ * underlay's lines when one is shown (`extra`).
+ */
+export function snapEdges(option: DesignOption, level: string, except?: Rect, extra?: { xs: number[]; ys: number[] }): { xs: number[]; ys: number[] } {
+  const xs: number[] = extra ? [...extra.xs] : [], ys: number[] = extra ? [...extra.ys] : [];
+  const open = new Set(option.openBlocks ?? []);
+  const blocks = (option.blocks ?? []).filter((b) => b.level === level && b.placed && !open.has(`${level}|${b.dept}`));
+  for (const r of [...blocks, ...(option.rooms ?? []).filter((x) => x.level === level), ...(option.cores ?? [])]) {
     if (r === except) continue;
     xs.push(r.x, r.x + r.w); ys.push(r.y, r.y + r.h);
   }
@@ -533,12 +539,19 @@ export interface LevelFit {
   overlaps: [string, string][];
 }
 
-export function levelFit(option: DesignOption, level: string): LevelFit {
+/**
+ * How a level fits: areas, blocks still in the tray, and what sticks out of the footprint or overlaps. With the
+ * project, a department opened into its rooms is checked room by room (names "Department › Room").
+ */
+export function levelFit(option: DesignOption, level: string, project?: Project): LevelFit {
   const fp = option.footprints?.[level];
   const blocks = (option.blocks ?? []).filter((b) => b.level === level);
   const cores = option.cores ?? [];
-  const placed = blocks.filter((b) => b.placed);
-  const items: { name: string; r: Rect }[] = [...placed.map((b) => ({ name: b.dept, r: b })), ...cores.map((c) => ({ name: c.name, r: c }))];
+  const shapes = project ? deptShapes(project, option, level) : new Map(blocks.filter((b) => b.placed).map((b) => [b.dept, [{ name: b.dept, r: b as Rect }]]));
+  const items: { dept: string; name: string; r: Rect }[] = [
+    ...[...shapes].flatMap(([dept, list]) => list.map((s) => ({ dept, name: s.name === dept ? dept : `${dept} › ${s.name}`, r: s.r }))),
+    ...cores.map((c) => ({ dept: `core:${c.id}`, name: c.name, r: c as Rect })),
+  ];
   const overlaps: [string, string][] = [];
   for (let i = 0; i < items.length; i++) for (let j = i + 1; j < items.length; j++) if (overlapArea(items[i].r, items[j].r) > 0.05) overlaps.push([items[i].name, items[j].name]);
   const blockArea = blocks.reduce((a, b) => a + b.w * b.h, 0);
@@ -546,8 +559,8 @@ export function levelFit(option: DesignOption, level: string): LevelFit {
   return {
     footprint: fp ? polygonArea(fp) : 0,
     blocks: blockArea, cores: coreArea, needed: blockArea + coreArea,
-    unplaced: blocks.filter((b) => !b.placed).map((b) => b.dept),
-    outside: fp ? placed.filter((b) => !rectInPolygon(b, fp)).map((b) => b.dept) : [],
+    unplaced: blocks.filter((b) => !b.placed && !shapes.get(b.dept)?.length).map((b) => b.dept),
+    outside: fp ? items.filter((x) => !x.dept.startsWith('core:') && !rectInPolygon(x.r, fp)).map((x) => x.name) : [],
     overlaps,
   };
 }
@@ -567,7 +580,9 @@ export interface BlockLink {
  * Avoid less than 6 m apart amber.
  */
 export function blockLinks(project: Project, option: DesignOption, level: string): BlockLink[] {
-  const placed = new Map((option.blocks ?? []).filter((b) => b.level === level && b.placed).map((b) => [b.dept, b]));
+  // A department opened into rooms is measured from its nearest room.
+  const shapes = deptShapes(project, option, level);
+  const placed = new Map([...shapes].filter(([, list]) => list.length).map(([dept, list]) => [dept, list]));
   const spaces = spaceIndex(project);
   const pairs = new Map<string, { a: string; b: string; ratings: Rating[] }>();
   for (const e of project.adjacencies ?? []) {
@@ -581,7 +596,7 @@ export function blockLinks(project: Project, option: DesignOption, level: string
   }
   return [...pairs.values()].map(({ a, b, ratings }) => {
     const rating: Rating = ratings.includes('E') ? 'E' : ratings.includes('D') ? 'D' : 'A';
-    const gap = rectGap(placed.get(a)!, placed.get(b)!);
+    const gap = shapesGap(placed.get(a)!, placed.get(b)!);
     const status = rating === 'E' ? (gap > ESSENTIAL_MAX_GAP ? 'too-far' : 'ok') : rating === 'A' ? (gap < AVOID_MIN_GAP ? 'too-close' : 'ok') : 'n/a';
     return { a, b, rating, gap, status };
   });

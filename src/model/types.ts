@@ -174,6 +174,22 @@ export interface Core {
   mirror?: boolean;
 }
 
+/**
+ * One room of a department opened into its rooms on the block plan: room `n` (from 0) of a space line on a level,
+ * a rectangle at the room's net area (the rest of the department's grossed-up area is its circulation). A `void`
+ * room is the void over a double-height room below.
+ */
+export interface RoomBlock {
+  space: string;
+  level: string;
+  n: number;
+  void?: boolean;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
 /** A design option (Q35): its own stacking, block plan and axon. Spaces, matrix and bubbles are shared. */
 export interface DesignOption {
   id: string;
@@ -187,6 +203,10 @@ export interface DesignOption {
   /** Block plan footprint outline per level ID (Q27). */
   footprints?: Record<string, Point[]>;
   blocks?: Block[];
+  /** Departments shown as their rooms, "levelId|department". */
+  openBlocks?: string[];
+  /** Rooms of departments opened on the block plan (kept, with their places, when the department is closed again). */
+  rooms?: RoomBlock[];
   cores?: Core[];
   /** Block plan snap grid, metres. */
   grid?: number;
@@ -215,6 +235,88 @@ export interface AxonSettings {
    * "option|show|projection|corner|level|department". Turning the model or changing the drawing starts afresh.
    */
   labelAt?: Record<string, [number, number]>;
+  /** Leaders: a straight line, a short shoulder at the label then straight (default), or with a bend (elbow). */
+  leader?: 'straight' | 'shoulder' | 'elbow';
+  /** Leader ends moved off the block's top centre, and bends moved, by the same keys and units as labelAt. */
+  leaderEnd?: Record<string, [number, number]>;
+  leaderBend?: Record<string, [number, number]>;
+}
+
+/**
+ * A drawing brought in to trace over on the block plan: the lines of a DXF, or a picture (a PDF page, PNG or JPG).
+ * Placed in plan metres by a scale, a rotation and where its origin goes; shown on the levels it's set for.
+ */
+export interface Underlay {
+  id: string;
+  /** The file it came from. */
+  name: string;
+  kind: 'dxf' | 'image';
+  /** DXF: segments x1, y1, x2, y2, … in drawing units, and each segment's layer. */
+  lines?: number[];
+  layerOf?: number[];
+  layers?: string[];
+  hiddenLayers?: string[];
+  /** A picture: a data URL and its size in pixels. */
+  image?: string;
+  px?: [number, number];
+  /** Metres per drawing unit (DXF) or per pixel (a picture). */
+  scale: number;
+  /** Where the drawing's origin (a picture: its bottom-left corner) goes on the plan, metres. */
+  x: number;
+  y: number;
+  /** Degrees, anticlockwise. */
+  rotation: number;
+  opacity: number;
+  /** Level IDs it's shown on. */
+  levels: string[];
+  /** Blocks, rooms and cores snap to its lines (DXF). */
+  snap: boolean;
+  /** Drawn over the blocks rather than under them. */
+  onTop?: boolean;
+  /** Can be dragged to move it. */
+  unlocked?: boolean;
+  /** A PDF page: the scale it was drawn at (1:n), when known. */
+  paperScale?: number;
+}
+
+/** How a drawing looks (bubbles or axon). Every field optional: not set means the default. */
+export interface DrawingStyle {
+  /** Edge round each bubble or block: white (default), dark, a darker shade of its colour, or none. */
+  outline?: 'white' | 'dark' | 'shade' | 'none';
+  /** Edge width, pixels on screen. */
+  outlineWidth?: number;
+  /** Fill opacity of bubbles or blocks, 0.15–1. */
+  opacity?: number;
+  /** Text size as a multiple of the default. */
+  textScale?: number;
+  /** Line weight of adjacency lines and leaders, as a multiple of the default. */
+  lineScale?: number;
+  /** Areas under the names. */
+  areas?: boolean;
+  /** Downloads on a white sheet, or with no background (for placing over other artwork). */
+  background?: 'white' | 'transparent';
+}
+
+/** How the footprint is drawn in the block plan and as the axon's slabs. Drawing only: areas use the outline. */
+export interface FootprintStyle {
+  /** Corner radius, metres. */
+  radius?: number;
+  line?: 'solid' | 'dashed' | 'none';
+  /** Line weight, pixels. */
+  weight?: number;
+  colour?: string;
+  /** Fill opacity in the block plan, 0–1. */
+  fill?: number;
+  /** The slabs in the axon: shown (default) or left out. */
+  axon?: 'show' | 'hide';
+  /** Slab opacity in the axon, 0.1–1. */
+  axonOpacity?: number;
+}
+
+export interface DrawingStyles {
+  bubbles?: DrawingStyle;
+  axon?: DrawingStyle;
+  footprint?: FootprintStyle;
 }
 
 export interface ProjectInfo {
@@ -247,6 +349,10 @@ export interface Project {
   options?: DesignOption[];
   activeOption?: string;
   axon?: AxonSettings;
+  /** How the bubbles, axon and footprint are drawn (outline, opacity, text size, background…). */
+  styles?: DrawingStyles;
+  /** Drawings to trace over on the block plan (DXF lines, or pictures of PDFs and images). */
+  underlays?: Underlay[];
   spaces: Space[];
   createdAt: string;
   updatedAt: string;

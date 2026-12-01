@@ -62,6 +62,9 @@ src/model/       the project model: spaces, departments, totals (no browser code
   stacking.ts    which level each room is on, net and gross per level, Essential pairs between floors
   blockplan.ts   department blocks, footprints, cores, snapping, stretching, fit and rules
   axon.ts        the exploded axon and 3D bubble view: projection, faces in drawing order
+  rooms.ts       departments opened into rooms on the block plan: laying rooms out, keeping them in step
+  styles.ts      how the bubbles, axon and footprint are drawn (outline, opacity, text size, rounded outlines)
+  underlay.ts    placing an underlay (scale, turn, two-point scale) and the lines blocks snap to
   suggestions.ts suggested links from the brief's adjacency wording
   preset.ts      presets: matching departments, applying, saving a matrix as a preset
   bb103.ts       BB103 area formulas (category zones, net, gross, kitchen, dining, forms of entry)
@@ -75,6 +78,9 @@ src/io/          files in and out
   revitSchedule.ts reads a room schedule exported from Revit as .csv/.txt (docs/formats/revit-schedule.md)
   projectFile.ts the project file (save/open; also what the Revit button will read)
   browserFiles.ts downloads and the file picker
+  dxf.ts         reads the lines of a DXF drawing for an underlay
+  underlayImport.ts brings a DXF, PDF page (pdf.js) or picture in as an underlay
+  underlayStore.ts keeps the autosave's underlays in IndexedDB
 src/state/       the open project, autosaved to the browser on every change
 src/ui/          the screens
 docs/            design decisions, research notes, file formats (docs/formats)
@@ -149,6 +155,9 @@ python -I tools/extract_dfe_models.py <Schedule_of_Spaces.xlsx> src/data/dfeMode
   others, say); the list shows what's left to sort by hand.
 - **Saved** in the project file (`bubbles`), with a fingerprint of the bubbles and links: when the matrix or the
   spaces change, the layout settles again from where it was when you next open the tab.
+- **Style** (toolbar): the bubbles' outline (white, dark, a darker shade of each colour, or none) and its width,
+  fill opacity, text size, line weight, areas under the names on or off, and the download background (white or
+  none, for placing over other artwork). Saved with the project; *Back to the defaults* resets it.
 - **Downloads**: SVG and PNG (twice screen resolution) of the current view, with the project name as a title. See
   [Downloads and Illustrator](#downloads-and-illustrator).
 
@@ -198,8 +207,35 @@ python -I tools/extract_dfe_models.py <Schedule_of_Spaces.xlsx> src/data/dfeMode
   rectangles.
 - **Axon height**: a block stands as tall as the tallest space in it on that level (*Height* in the Stacking tab);
   the Selected card's *Axon height* overrides it (*Auto*, 1 storey, 2 storeys…).
+- **Rooms**: a department's Selected card has *Open into n rooms*. Its block is replaced on the plan by its rooms,
+  one rectangle per room on that level (a line of 4 classrooms is 4 rooms), at each room's **net** area, laid out
+  inside the block the first time. What's left of the block's grossed-up area is the department's circulation.
+  Rooms move, stretch (keeping their area), type a size and snap like blocks; drag the dashed outline round them
+  to move them all. The void over a double-height room below is a hatched room. *Show as one block* closes the
+  department again, centring the block on its rooms; the rooms keep their places for next time. Rooms follow the
+  stacking (a room moved to another floor leaves). An opened department is checked room by room (outside the
+  footprint, overlaps) and measured for adjacency from its nearest room. The axon draws its rooms as separate
+  blocks with one label for the department. The Revit button doesn't place rooms yet (it still makes the
+  department's Area), see [docs/formats/blocks-for-revit.md](docs/formats/blocks-for-revit.md).
+- **Underlay**: *Bring in a drawing…* on the Underlay card. A **DXF** (from AutoCAD, or Revit's *Export → CAD
+  formats → DXF*) comes in as lines, with its layers (lines, polylines with arcs, circles, ellipses, splines, and
+  nested blocks; text, hatches and dimensions are left out). Blocks, rooms and cores **snap** to its line ends and
+  its level and upright lines. A **PDF** page (pdf.js, drawn as a picture up to 4000 pixels across), **PNG** or
+  **JPG** comes in as a picture to trace over, without snapping. **DWG** can't be read in a browser: save it as DXF.
+  It's read on the computer; nothing is uploaded.
+  - Scale: a DXF's units come from the file ($INSUNITS) or a guess, and can be changed (mm, cm, m, inches, feet); a
+    PDF has *Drawn at 1:* (1:100 to start); any underlay can be set by *Scale from two points* (click two points,
+    which snap to line ends, then type the real distance).
+  - Place: centred on the footprint when brought in; *Move it by dragging*, *Turn 90°* or a typed rotation.
+  - Show: per level (*Hide on…*, *Also show on…*), opacity, under the blocks (default) or *Draw it over the
+    blocks*, and a DXF's layers on or off.
+  - Saved in the project file (so a colleague opening it gets the underlay) and kept in this browser between
+    visits (in IndexedDB, as localStorage is too small for a drawing). Not in the SVG and PNG downloads.
 - **Footprint** (Q27): a rectangle typed in, or an outline drawn corner by corner, per level or copied to every
-  level. A first footprint is sized for the largest level. Site outline import is for later.
+  level. A first footprint is sized for the largest level. For a site outline, trace it over an underlay.
+- **Footprint look** (Footprint card, *Look*): corner radius, line (solid, dashed or none), weight and colour, and
+  fill. The radius and the slabs' opacity (or hiding them) are used in the axon too. Drawing only: areas use the
+  outline as drawn corner by corner.
 - **Reshaping the footprint**: click it (or *Reshape on the plan*) to show its corners. Drag a corner to move it;
   drag a side to move it in or out square to itself (the sides next to it stretch); click the + on a side to add a
   corner there, or drag the + to pull one out; double-click a corner to remove it. Corners snap to the grid and line
@@ -229,13 +265,21 @@ python -I tools/extract_dfe_models.py <Schedule_of_Spaces.xlsx> src/data/dfeMode
   about 60% of a level's drawn depth unless set, so a big footprint doesn't hide the floor below. The *Explode*
   slider runs from 0 to two and a half times that automatic gap (a gap saved larger is drawn at that limit), and
   the drawing is fitted to the page again as it moves.
-- **Heights**: a block stands as tall as the storeys it rises through: a department with a double-height space (a
-  sports hall, set in the Stacking tab) is drawn two storeys tall, unless the block plan's *Axon height* says
-  otherwise. A block on the floor above that is all void (the void over that space) is cut out of that floor's
-  slab rather than drawn as a block.
-- **Labels**: drag a label anywhere (either side of the drawing); its leader follows and it keeps its place when
-  zooming or changing the explode gap. Turning the model or changing the projection starts the labels afresh.
-  *Put the moved labels back* returns them to the column.
+- **Heights**: a block rises through as many storeys as its tallest space (*Height* in the Stacking tab), unless the
+  block plan's *Axon height* says otherwise. In the assembled model it's one tall block. Exploded, each storey is
+  drawn on its own floor: one storey on the floor it starts on, and the storeys above as see-through volumes with
+  dashed edges in the void on the floors above. A block on an upper floor that is all void is cut out of that
+  floor's slab rather than drawn as a block.
+- **Labels and leaders**: drag a label anywhere (either side of the drawing), drag the dot at a leader's end to
+  move where it points, and with *Bend* leaders drag the square to move the bend (as Revit's leaders with an
+  elbow). While dragging, a label lines up with the other labels and with its own leader's end or bend, a bend
+  lines up with its label and end, and an end goes back to the block's middle when near, so leaders run level or
+  upright (pink guides show it). Leaders can be *Straight*, *Shoulder* (a short level piece at the label, the
+  default) or *Bend*. Everything stays put when zooming or changing the explode gap; turning the model or changing
+  the projection starts afresh. *Put the moved labels back* resets them.
+- **Style** (toolbar): block edges (white, dark, a darker shade of each colour, or none) and width, block opacity,
+  text size, leader weight, areas in the labels, the download background, and the floor slabs shown or hidden and
+  their opacity. Saved with the project.
 - **3D bubbles** (Q29): a disc per department per level it's on, sized to its area there, at its place in the
   bubble diagram.
 - **Downloads** (Q31): SVG and PNG of the view; no 3D model export.
@@ -306,11 +350,18 @@ options?     [ { id, name, levels: [ { id, name, height } ],          levels bot
                  stacking: { <space id>: { <level id>: rooms } }, spans?: { <space id>: storeys },
                  footprints?: { <level id>: [ { x, y } ] },
                  blocks?: [ { dept, level, x, y, w, h, placed?, radius?, storeys? } ],
+                 openBlocks?: [ "<level id>|<department key>" ],
+                 rooms?: [ { space, level, n, void?, x, y, w, h } ],   rooms of opened departments, net area
                  cores?: [ { id, kind: "stair"|"lift", name, x, y, w, h, radius?, landing?, flip?, mirror? } ],
                  grid?, cornerRadius? } ]
                                                       plan metres, x east, y north; (x, y) = south-west corner
 activeOption?, axon?: { corner, explode?, labels, projection: "iso"|"planometric", show: "blocks"|"bubbles",
-                        labelAt?: { "<option>|<show>|<projection>|<corner>|<level>|<department>": [dx, dy] } }
+                        labelAt?, leaderEnd?, leaderBend?: { "<option>|<show>|<projection>|<corner>|<level>|<department>": [dx, dy] },
+                        leader?: "straight"|"elbow" }
+styles?      { bubbles?, axon?: { outline?, outlineWidth?, opacity?, textScale?, lineScale?, areas?, background? },
+               footprint?: { radius?, line?, weight?, colour?, fill?, axon?: "show"|"hide", axonOpacity? } }
+underlays?   [ { id, name, kind: "dxf"|"image", lines?, layerOf?, layers?, hiddenLayers?, image?, px?,
+                 scale, x, y, rotation, opacity, levels, snap, onTop?, unlocked?, paperScale? } ]   on one line, last
 dismissedSuggestions?, presetsApplied?, bb103?, revit?
 ```
 

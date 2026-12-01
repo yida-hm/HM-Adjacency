@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type Dispatch, type KeyboardEvent as RKeyboardEvent, type PointerEvent as RPointerEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type KeyboardEvent as RKeyboardEvent, type PointerEvent as RPointerEvent } from 'react';
 import { ColoursButton } from './ColoursDialog';
 import { endLabel, RATING_LABEL } from '../model/adjacency';
 import {
@@ -9,12 +9,18 @@ import {
   alignBlocks, alignedWith, fitStair, snapStretch, STAIR, stairLayout, stairLines,
 } from '../model/blockplan';
 import { blockStoreys, isVoidOnly } from '../model/axon';
+import { closeRooms, moveRooms as moveDeptRooms, openRooms, roomKey, roomName, roomsNeeded } from '../model/rooms';
+import { deptKey } from '../model/project';
 import { activeOption, withOption } from '../model/options';
 import { splitDeptKey } from '../model/project';
 import { summarise } from '../model/stacking';
-import type { Block, Core, DesignOption, Point, Project, Rating } from '../model/types';
+import type { Block, Core, DesignOption, Point, Project, Rating, RoomBlock, Space, Underlay } from '../model/types';
 import type { Action } from '../state/store';
 import { OptionBar, useActiveOption } from './OptionBar';
+import { FootprintStyleRows } from './StyleMenu';
+import { UnderlayCard } from './UnderlayCard';
+import { calibrate, linesPath, planTransform, snapLines } from '../model/underlay';
+import { filletOutline, footprintStyle } from '../model/styles';
 import { downloadPng, downloadSvg, FONT, niceMetres, safeName, wrap } from './svgExport';
 
 /**
@@ -30,7 +36,7 @@ const len = (n: number) => `${(Math.round(n * 10) / 10).toLocaleString('en-GB')}
 
 type View = { k: number; x: number; y: number };
 type Edge = 'n' | 's' | 'e' | 'w';
-type Sel = { block: string } | { core: string } | { footprint: true } | null;
+type Sel = { block: string } | { core: string } | { footprint: true } | { room: string } | null;
 type Drag =
   | { mode: 'pan'; sx: number; sy: number; v: View; moved: boolean }
   | { mode: 'block'; dept: string; sx: number; sy: number; start: Block; moved: boolean }
@@ -39,13 +45,20 @@ type Drag =
   | { mode: 'draw'; sx: number; sy: number; moved: boolean }
   // the footprint: a corner (`inserted` when it was just added from a side's +), or a side moved square to itself
   | { mode: 'vertex'; i: number; sx: number; sy: number; start: Point[]; moved: boolean; inserted?: boolean }
-  | { mode: 'side'; i: number; sx: number; sy: number; start: Point[]; moved: boolean };
+  | { mode: 'side'; i: number; sx: number; sy: number; start: Point[]; moved: boolean }
+  // rooms of an opened department: one moved or stretched, or all of them moved together
+  | { mode: 'room'; key: string; sx: number; sy: number; start: RoomBlock; moved: boolean }
+  | { mode: 'roomEdge'; key: string; edge: Edge; sx: number; sy: number; start: RoomBlock; moved: boolean }
+  | { mode: 'group'; dept: string; sx: number; sy: number; moved: boolean }
+  | { mode: 'underlay'; id: string; sx: number; sy: number; start: Underlay; moved: boolean };
 
 export function BlockPlanView({ project, dispatch, onError }: { project: Project; dispatch: Dispatch<Action>; onError: (e: unknown) => void }) {
   const option = useActiveOption(project, dispatch);
   const [levelId, setLevelId] = useState<string | null>(null);
   const [sel, setSel] = useState<Sel>(null);
-  const [draft, setDraft] = useState<{ block?: Block; core?: Core; footprint?: Point[] } | null>(null);
+  const [draft, setDraft] = useState<{ block?: Block; core?: Core; footprint?: Point[]; room?: RoomBlock; group?: { dept: string; dx: number; dy: number }; underlay?: Underlay } | null>(null);
+  /** Setting an underlay's scale: the underlay and the points clicked so far. */
+  const [calib, setCalib] = useState<{ id: string; pts: Point[] } | null>(null);
   const [drawing, setDrawing] = useState<Point[] | null>(null);
   const [cursor, setCursor] = useState<Point | null>(null);
   const [view, setView] = useState<View | null>(null);
@@ -60,8 +73,18 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
   const lastTap = useRef<{ i: number; t: number } | null>(null); // two clicks on a footprint corner remove it
 
   const level = option?.levels.find((l) => l.id === levelId) ?? option?.levels[0];
+  const fpStyle = footprintStyle(project.styles?.footprint);
   const colour = useMemo(() => new Map(project.departments.map((d) => [d.key, d.colour])), [project.departments]);
   const summary = useMemo(() => (option ? summarise(project, option) : undefined), [project, option]);
+  // An underlay's lines as one path, built when its lines or layers change (moving it only changes a transform).
+  const underlayPaths = useMemo(() => new Map((project.underlays ?? []).filter((u) => u.kind === 'dxf').map((u) => [u.id, linesPath(u)])), [project.underlays]);
+  const underlaySnaps = useMemo(() => {
+    const on = (project.underlays ?? []).filter((u) => u.snap && u.kind === 'dxf' && level && u.levels.includes(level.id));
+    if (!on.length) return undefined;
+    const xs: number[] = [], ys: number[] = [];
+    for (const u of on) { const s = snapLines(u); xs.push(...s.xs); ys.push(...s.ys); }
+    return { xs, ys };
+  }, [project.underlays, level?.id]);
 
   const edit = (fn: (o: DesignOption) => DesignOption) =>
     dispatch({ type: 'update', recipe: (p) => { const o = activeOption(p); return o ? withOption(p, fn(o)) : p; } });
@@ -90,7 +113,7 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
 
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') { setDrawing(null); setSel(null); }
+      if (e.key === 'Escape') { setDrawing(null); setSel(null); setCalib(null); }
       if (e.key === 'Enter' && drawing && drawing.length >= 3 && level) { finishOutline(drawing); }
     };
     window.addEventListener('keydown', key);
@@ -101,6 +124,18 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
   const blocks = (option?.blocks ?? []).filter((b) => b.level === level?.id).map((b) => (draft?.block && draft.block.dept === b.dept ? draft.block : b));
   const cores = (option?.cores ?? []).map((c) => (draft?.core && draft.core.id === c.id ? draft.core : c));
   const footprint = draft?.footprint ?? (level ? option?.footprints?.[level.id] : undefined);
+  const spaceById = new Map(project.spaces.map((s) => [s.id, s]));
+  const deptOfRoom = (r: RoomBlock) => { const s = spaceById.get(r.space); return s ? deptKey(s) : ''; };
+  const allRooms = (option?.rooms ?? []).map((r) => {
+    if (r.level !== level?.id) return r;
+    if (draft?.room && roomKey(draft.room) === roomKey(r)) return draft.room;
+    if (draft?.group && deptOfRoom(r) === draft.group.dept) return { ...r, x: r.x + draft.group.dx, y: r.y + draft.group.dy };
+    return r;
+  });
+  const levelRooms = allRooms.filter((r) => r.level === level?.id);
+  const openHere = new Set((option?.openBlocks ?? []).filter((k) => k.startsWith(`${level?.id}|`)).map((k) => k.slice((level?.id.length ?? 0) + 1)));
+  /** Underlay lines to snap to (set below when an underlay is shown). */
+  const snapExtra = underlaySnaps;
   const v = view ?? fitView([...(footprint ?? []), ...blocks.flatMap(corners), ...cores.flatMap(corners)], size);
   vRef.current = v;
 
@@ -132,12 +167,18 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
   };
   const tol = 10 / v.k;
   const footprints = draft?.footprint ? { ...(option.footprints ?? {}), [level.id]: draft.footprint } : option.footprints;
-  const fit = levelFit({ ...option, footprints, blocks: blocks.concat((option.blocks ?? []).filter((b) => b.level !== level.id)), cores }, level.id);
-  const links = showLines ? blockLinks(project, { ...option, blocks }, level.id) : [];
+  const drafted: DesignOption = { ...option, footprints, blocks: blocks.concat((option.blocks ?? []).filter((b) => b.level !== level.id)), cores, rooms: allRooms };
+  const fit = levelFit(drafted, level.id, project);
+  const links = showLines ? blockLinks(project, drafted, level.id) : [];
   const floorLinks = coresForFloorLinks(project, option);
   const below = option.levels[option.levels.indexOf(level) - 1];
   const ghosts = below ? (option.blocks ?? []).filter((b) => b.level === below.id && b.placed) : [];
   const flagged = new Set([...fit.outside, ...fit.overlaps.flat()]);
+  /** Where a department is on this level: its block, or the outline of its rooms when opened. */
+  const shapeOf = (dept: string): Rect => {
+    const mine = openHere.has(dept) ? levelRooms.filter((r) => deptOfRoom(r) === dept) : [];
+    return mine.length ? bounds(mine.flatMap(corners)) : blocks.find((b) => b.dept === dept)!;
+  };
 
   // ---- pointer ----
   const capture = (e: RPointerEvent) => { e.stopPropagation(); svgRef.current!.setPointerCapture(e.pointerId); };
@@ -147,12 +188,33 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
     drag.current = drawing ? { mode: 'draw', sx: e.clientX, sy: e.clientY, moved: false } : { mode: 'pan', sx: e.clientX, sy: e.clientY, v, moved: false };
   }
   function downBlock(e: RPointerEvent, b: Block) {
-    if (e.button !== 0 || drawing) return;
+    if (e.button !== 0 || drawing || calib) return;
     capture(e);
     drag.current = { mode: 'block', dept: b.dept, sx: e.clientX, sy: e.clientY, start: b, moved: false };
   }
+  function downRoom(e: RPointerEvent, r: RoomBlock) {
+    if (e.button !== 0 || drawing || calib) return;
+    capture(e);
+    drag.current = { mode: 'room', key: roomKey(r), sx: e.clientX, sy: e.clientY, start: r, moved: false };
+  }
+  function downRoomEdge(e: RPointerEvent, r: RoomBlock, edge: Edge) {
+    if (e.button !== 0) return;
+    capture(e);
+    drag.current = { mode: 'roomEdge', key: roomKey(r), edge, sx: e.clientX, sy: e.clientY, start: r, moved: false };
+  }
+  function downGroup(e: RPointerEvent, dept: string) {
+    if (e.button !== 0 || drawing || calib) return;
+    capture(e);
+    drag.current = { mode: 'group', dept, sx: e.clientX, sy: e.clientY, moved: false };
+  }
+  function downUnderlay(e: RPointerEvent, u: Underlay) {
+    if (e.button !== 0 || drawing || calib) return;
+    capture(e);
+    drag.current = { mode: 'underlay', id: u.id, sx: e.clientX, sy: e.clientY, start: u, moved: false };
+  }
+  const roomIn = (key: string) => (option!.rooms ?? []).find((r) => r.level === level!.id && roomKey(r) === key);
   function downCore(e: RPointerEvent, c: Core) {
-    if (e.button !== 0 || drawing) return;
+    if (e.button !== 0 || drawing || calib) return;
     capture(e);
     drag.current = { mode: 'core', id: c.id, sx: e.clientX, sy: e.clientY, start: c, moved: false };
   }
@@ -182,6 +244,7 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
   }
   function move(e: RPointerEvent) {
     if (drawing) setCursor(snapPoint(toModel(e)));
+    else if (calib) setCursor(toModel(e));
     const d = drag.current;
     if (!d) return;
     const dx = (e.clientX - d.sx) / v.k, dy = -(e.clientY - d.sy) / v.k;
@@ -192,22 +255,38 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
     }
     if (d.mode === 'pan') setView({ ...d.v, x: d.v.x + e.clientX - d.sx, y: d.v.y + e.clientY - d.sy });
     else if (d.mode === 'block') {
-      const { xs, ys } = snapEdges(option!, level!.id, option!.blocks?.find((b) => b.dept === d.dept && b.level === level!.id));
+      const { xs, ys } = snapEdges(option!, level!.id, option!.blocks?.find((b) => b.dept === d.dept && b.level === level!.id), snapExtra);
       const nb = snapRect({ ...d.start, x: d.start.x + dx, y: d.start.y + dy }, xs, ys, grid, tol);
       setDraft({ block: nb });
       setGuides(alignedWith(nb, xs, ys));
     } else if (d.mode === 'core') {
-      const { xs, ys } = snapEdges(option!, level!.id, option!.cores?.find((c) => c.id === d.id));
+      const { xs, ys } = snapEdges(option!, level!.id, option!.cores?.find((c) => c.id === d.id), snapExtra);
       const nc = snapRect({ ...d.start, x: d.start.x + dx, y: d.start.y + dy }, xs, ys, grid, tol);
       setDraft({ core: nc });
       setGuides(alignedWith(nc, xs, ys));
     } else if (d.mode === 'edge') {
       // The dragged side, or the side that follows it, snaps to the edges of the blocks, cores and footprint nearby.
       const p = toModel(e);
-      const { xs, ys } = snapEdges(option!, level!.id, option!.blocks?.find((b) => b.dept === d.dept && b.level === level!.id));
+      const { xs, ys } = snapEdges(option!, level!.id, option!.blocks?.find((b) => b.dept === d.dept && b.level === level!.id), snapExtra);
       const nb = snapStretch(d.start, d.edge, d.edge === 'e' || d.edge === 'w' ? p.x : p.y, xs, ys, grid, tol);
       setDraft({ block: nb });
       setGuides(alignedWith(nb, xs, ys));
+    } else if (d.mode === 'room') {
+      const { xs, ys } = snapEdges(option!, level!.id, roomIn(d.key), snapExtra);
+      const nr = snapRect({ ...d.start, x: d.start.x + dx, y: d.start.y + dy }, xs, ys, grid, tol);
+      setDraft({ room: nr });
+      setGuides(alignedWith(nr, xs, ys));
+    } else if (d.mode === 'roomEdge') {
+      const p = toModel(e);
+      const { xs, ys } = snapEdges(option!, level!.id, roomIn(d.key), snapExtra);
+      const nr = snapStretch(d.start, d.edge, d.edge === 'e' || d.edge === 'w' ? p.x : p.y, xs, ys, grid, tol);
+      setDraft({ room: nr });
+      setGuides(alignedWith(nr, xs, ys));
+    } else if (d.mode === 'underlay') {
+      setDraft({ underlay: { ...d.start, x: d.start.x + dx, y: d.start.y + dy } });
+    } else if (d.mode === 'group') {
+      // The rooms move together, snapping to the grid by the whole step.
+      setDraft({ group: { dept: d.dept, dx: Math.round(dx / grid) * grid, dy: Math.round(dy / grid) * grid } });
     } else if (d.mode === 'vertex') {
       // A corner snaps to the grid and lines up with the other corners, so square corners are easy to keep.
       const p = toModel(e);
@@ -225,6 +304,29 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
     }
   }
 
+  /** A click while setting an underlay's scale: two points (snapped to its line ends), then the distance between them. */
+  function calibrationClick(p0: Point) {
+    if (!calib) return;
+    const p = snapExtra ? { x: snapValue(p0.x, snapExtra.xs, 1e-9, tol), y: snapValue(p0.y, snapExtra.ys, 1e-9, tol) } : p0;
+    const pts = [...calib.pts, p];
+    if (pts.length < 2) { setCalib({ ...calib, pts }); return; }
+    const now = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+    const t = window.prompt(`Those points are ${len(now)} apart on the plan now. How far apart should they be, in metres?`, String(Math.round(now * 100) / 100));
+    const metres = Number(t);
+    const id = calib.id;
+    setCalib(null);
+    if (t === null || !(metres > 0)) return;
+    dispatch({ type: 'update', recipe: (pr) => ({ ...pr, underlays: (pr.underlays ?? []).map((x) => (x.id === id ? { ...calibrate(x, pts[0], pts[1], metres), paperScale: undefined } : x)) }) });
+  }
+  /** Saves a room (moving one puts its department's block on the plan too, so the axon draws it). */
+  function saveRoom(nr: RoomBlock) {
+    const dept = deptOfRoom(nr);
+    edit((o) => ({
+      ...o,
+      rooms: (o.rooms ?? []).map((r) => (r.level === nr.level && roomKey(r) === roomKey(nr) ? nr : r)),
+      blocks: (o.blocks ?? []).map((b) => (b.level === nr.level && b.dept === dept && !b.placed ? { ...b, placed: true } : b)),
+    }));
+  }
   /** Saves an edited footprint for this level, unless it no longer makes a usable outline. */
   function commitFootprint(pts: Point[]) {
     const clean = tidyOutline(pts);
@@ -243,6 +345,7 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
       return;
     }
     if (d.mode === 'pan') {
+      if (!d.moved && calib) { calibrationClick(toModel(e)); return; }
       // A click inside the footprint (not on a block) selects it for editing.
       if (!d.moved) setSel(footprint && pointInPolygon(toModel(e), footprint) ? { footprint: true } : null);
       return;
@@ -264,11 +367,23 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
     }
     if (!d.moved) {
       setDraft(null);
-      setSel(d.mode === 'core' ? { core: d.id } : { block: d.dept });
+      setSel(d.mode === 'core' ? { core: d.id } : d.mode === 'room' || d.mode === 'roomEdge' ? { room: d.key } : d.mode === 'underlay' ? null : { block: d.dept });
       return;
     }
     const dr = draft;
     setDraft(null);
+    if ((d.mode === 'room' || d.mode === 'roomEdge') && dr?.room) { saveRoom(dr.room); setSel({ room: d.key }); return; }
+    if (d.mode === 'underlay' && dr?.underlay) {
+      const nu = dr.underlay;
+      dispatch({ type: 'update', recipe: (p) => ({ ...p, underlays: (p.underlays ?? []).map((x) => (x.id === nu.id ? { ...x, x: nu.x, y: nu.y } : x)) }) });
+      return;
+    }
+    if (d.mode === 'group' && dr?.group) {
+      const g = dr.group, lid = level!.id;
+      edit((o) => moveDeptRooms(project, o, lid, g.dept, g.dx, g.dy));
+      setSel({ block: d.dept });
+      return;
+    }
     if ((d.mode === 'block' || d.mode === 'edge') && dr?.block) {
       // Moving a block puts it on the plan; stretching one leaves it where it was (in the tray, or on the plan).
       saveBlock(d.mode === 'block' ? { ...dr.block, placed: true } : dr.block);
@@ -311,8 +426,32 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
 
   const selBlock = sel && 'block' in sel ? blocks.find((b) => b.dept === sel.block) : undefined;
   const selCore = sel && 'core' in sel ? cores.find((c) => c.id === sel.core) : undefined;
+  const selRoom = sel && 'room' in sel ? levelRooms.find((r) => roomKey(r) === sel.room) : undefined;
   const selFoot = !!(sel && 'footprint' in sel && footprint && !drawing);
   const startDrawing = () => { setDrawing([]); setSel(null); };
+  /**
+   * The underlays shown on this level, under the blocks or (`top`) over them. Drawn in plan metres through the
+   * view's transform, so zooming and panning don't rebuild the lines. Not in the downloads.
+   */
+  function renderUnderlays(top: boolean) {
+    const list = (project.underlays ?? []).filter((u) => u.levels.includes(level!.id) && !!u.onTop === top)
+      .map((u) => (draft?.underlay?.id === u.id ? draft.underlay : u));
+    if (!list.length) return null;
+    return (
+      <g data-ui transform={`matrix(${v.k} 0 0 ${-v.k} ${v.x} ${v.y})`}>
+        {list.map((u) => (
+          <g key={u.id} transform={planTransform(u)} opacity={u.opacity} pointerEvents={u.unlocked ? 'visiblePainted' : 'none'}
+            style={{ cursor: u.unlocked ? 'move' : undefined }} onPointerDown={(e) => downUnderlay(e, u)}>
+            {u.kind === 'dxf'
+              ? <path d={underlayPaths.get(u.id)} fill="none" stroke="#2b2f33" strokeWidth={0.8} vectorEffect="non-scaling-stroke" />
+              : u.image && u.px && (
+                <g transform="scale(1 -1)"><image href={u.image} x={0} y={-u.px[1]} width={u.px[0]} height={u.px[1]} preserveAspectRatio="none" /></g>
+              )}
+          </g>
+        ))}
+      </g>
+    );
+  }
   function alignLevel() {
     const r = alignBlocks(option!, level!.id);
     if (r.moved) edit(() => r.option);
@@ -349,7 +488,10 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
           option={option} levelId={level.id} drawing={!!drawing}
           onRect={(w, d, all) => edit((o) => ({ ...o, footprints: { ...(o.footprints ?? {}), ...Object.fromEntries((all ? o.levels.map((l) => l.id) : [level.id]).map((id) => [id, rectangle(w, d)])) } }))}
           onDraw={startDrawing} onCopy={copyFootprint} onEdit={() => setSel({ footprint: true })}
-        />
+        ><FootprintStyleRows project={project} dispatch={dispatch} /></FootprintCard>
+        <UnderlayCard project={project} dispatch={dispatch} level={level} onError={onError}
+          target={footprint?.length ? (() => { const b = bounds(footprint); return { x: b.x + b.w / 2, y: b.y + b.h / 2 }; })() : { x: 0, y: 0 }}
+          calibrating={calib?.id ?? null} onCalibrate={(id) => setCalib(id ? { id, pts: [] } : null)} />
         <div className="card">
           <h3>Cores</h3>
           <div className="acts" style={{ marginTop: 0 }}>
@@ -404,6 +546,11 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
           floorHeight={floorHeight}
           onBlock={saveBlock}
           onRadiusEverywhere={(r) => edit(({ cornerRadius: _c, ...o }) => ({ ...o, ...(r > 0 ? { cornerRadius: r } : {}), blocks: (o.blocks ?? []).map(({ radius: _r, ...b }) => b) }))}
+          room={selRoom ? { r: selRoom, name: roomName(spaceById.get(selRoom.space)!, selRoom), dept: deptOfRoom(selRoom) } : undefined}
+          onRoom={saveRoom}
+          rooms={selBlock ? { open: openHere.has(selBlock.dept), count: roomsNeeded(summary, level.id, selBlock.dept).length } : undefined}
+          onOpenRooms={(dept) => edit((o) => openRooms(project, o, level.id, dept))}
+          onCloseRooms={(dept) => { setSel({ block: dept }); edit((o) => closeRooms(project, o, level.id, dept)); }}
           onCoreRadiusEverywhere={(r) => edit((o) => ({ ...o, cores: (o.cores ?? []).map(({ radius: _r, ...c }) => (r > 0 ? { ...c, radius: r } : c)) }))}
           onCore={(c) => edit((o) => ({ ...o, cores: (o.cores ?? []).map((x) => (x.id === c.id ? c : x)) }))}
           onDeleteCore={(id) => { setSel(null); edit((o) => ({ ...o, cores: (o.cores ?? []).filter((x) => x.id !== id) })); }}
@@ -443,14 +590,19 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
           </p>
         )}
         {notice && !drawing && <p className="tip" style={{ margin: '0 0 10px' }}>{notice}</p>}
+        {calib && <p className="tip" style={{ margin: '0 0 10px' }}>Click {calib.pts.length ? 'the second point' : 'a point on the underlay'} (they snap to its line ends), then type the real distance. Esc cancels.</p>}
         <div className="stage" ref={boxRef}>
           <svg ref={svgRef} className="bubbles plan" width={size.w} height={size.h} fontFamily={FONT}
             onPointerDown={downBackground} onPointerMove={move} onPointerUp={up} onPointerCancel={() => { drag.current = null; setDraft(null); }}
-            style={{ cursor: drawing ? 'crosshair' : undefined }}>
+            style={{ cursor: drawing || calib ? 'crosshair' : undefined }}>
             <Grid v={v} size={size} grid={grid} />
             <g id="Footprint">
-              {footprint && <polygon points={footprint.map((p) => `${X(p.x)},${Y(p.y)}`).join(' ')} fill="#f3f5f7" stroke={C.sub} strokeWidth={1.5} />}
+              {footprint && (
+                <path d={`M${filletOutline(footprint, fpStyle.radius).map((p) => `${X(p.x)},${Y(p.y)}`).join('L')}Z`} fill="#f3f5f7" fillOpacity={fpStyle.fill}
+                  stroke={fpStyle.line === 'none' ? 'none' : fpStyle.colour} strokeWidth={fpStyle.weight} strokeDasharray={fpStyle.line === 'dashed' ? `${fpStyle.weight * 5} ${fpStyle.weight * 3}` : undefined} />
+              )}
             </g>
+            {renderUnderlays(false)}
             <g id="Level-below">
               {ghosts.map((b) => (
                 <rect key={`g-${b.dept}`} x={X(b.x)} y={Y(b.y + b.h)} width={b.w * v.k} height={b.h * v.k} rx={cornerRadius(option, b) * v.k} fill="none" stroke="#9aa3ad" strokeDasharray="4 3" strokeWidth={1} pointerEvents="none" />
@@ -458,7 +610,12 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
             </g>
             {blocks.some((b) => !b.placed) && <TrayLabel blocks={blocks.filter((b) => !b.placed)} X={X} Y={Y} />}
             <g id="Blocks">
-            {blocks.map((b) => {
+            {blocks.filter((b) => openHere.has(b.dept)).map((b) => (
+              <DeptRooms key={`open-${b.dept}`} dept={b.dept} rooms={levelRooms.filter((r) => deptOfRoom(r) === b.dept)} spaces={spaceById}
+                colour={colour.get(b.dept) ?? '#999'} X={X} Y={Y} k={v.k} sel={sel} flagged={flagged}
+                onGroup={(e) => downGroup(e, b.dept)} onRoom={downRoom} selectedDept={selBlock?.dept === b.dept} />
+            ))}
+            {blocks.filter((b) => !openHere.has(b.dept)).map((b) => {
               const isSel = selBlock?.dept === b.dept;
               const bad = flagged.has(b.dept);
               const voidHere = (deptOnLevel(b.dept)?.void ?? 0) > 0;
@@ -480,7 +637,7 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
             </g>
             <g id="Adjacency-lines">
               {links.map((l) => {
-                const a = blocks.find((b) => b.dept === l.a)!, b = blocks.find((x) => x.dept === l.b)!;
+                const a = shapeOf(l.a), b = shapeOf(l.b);
                 if (l.rating === 'A' && l.status !== 'too-close') return null;
                 const st = lineStyle(l.rating, l.status);
                 return (
@@ -489,6 +646,13 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
                 );
               })}
             </g>
+            {renderUnderlays(true)}
+            {calib && (
+              <g data-ui pointerEvents="none">
+                {calib.pts.map((p, i) => <circle key={i} cx={X(p.x)} cy={Y(p.y)} r={5} fill="#fff" stroke={C.guide} strokeWidth={2} />)}
+                {calib.pts.length === 1 && cursor && <line x1={X(calib.pts[0].x)} y1={Y(calib.pts[0].y)} x2={X(cursor.x)} y2={Y(cursor.y)} stroke={C.guide} strokeDasharray="5 4" />}
+              </g>
+            )}
             {guides && (
               <g data-ui pointerEvents="none" stroke={C.guide} strokeWidth={1} strokeDasharray="5 4">
                 {guides.xs.map((x) => <line key={`gx${x}`} x1={X(x)} y1={0} x2={X(x)} y2={size.h} />)}
@@ -496,7 +660,7 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
               </g>
             )}
             {/* In the tray, only the east and south handles: the block keeps its place in the row. */}
-            {selBlock && ((selBlock.placed ? ['n', 's', 'e', 'w'] : ['e', 's']) as Edge[]).map((edge) => {
+            {selBlock && !openHere.has(selBlock.dept) && ((selBlock.placed ? ['n', 's', 'e', 'w'] : ['e', 's']) as Edge[]).map((edge) => {
               const b = selBlock;
               const cx = edge === 'e' ? b.x + b.w : edge === 'w' ? b.x : b.x + b.w / 2;
               const cy = edge === 'n' ? b.y + b.h : edge === 's' ? b.y : b.y + b.h / 2;
@@ -504,6 +668,17 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
                 <rect key={edge} data-ui x={X(cx) - 5} y={Y(cy) - 5} width={10} height={10} rx={2} fill="#fff" stroke={C.navy} strokeWidth={1.5}
                   style={{ cursor: edge === 'e' || edge === 'w' ? 'ew-resize' : 'ns-resize' }} onPointerDown={(e) => downEdge(e, b, edge)}>
                   <title>Drag to change its shape; the area stays the same</title>
+                </rect>
+              );
+            })}
+            {selRoom && (['n', 's', 'e', 'w'] as Edge[]).map((edge) => {
+              const r = selRoom;
+              const cx = edge === 'e' ? r.x + r.w : edge === 'w' ? r.x : r.x + r.w / 2;
+              const cy = edge === 'n' ? r.y + r.h : edge === 's' ? r.y : r.y + r.h / 2;
+              return (
+                <rect key={`r${edge}`} data-ui x={X(cx) - 5} y={Y(cy) - 5} width={10} height={10} rx={2} fill="#fff" stroke={C.navy} strokeWidth={1.5}
+                  style={{ cursor: edge === 'e' || edge === 'w' ? 'ew-resize' : 'ns-resize' }} onPointerDown={(e) => downRoomEdge(e, r, edge)}>
+                  <title>Drag to change the room's shape; its area stays the same</title>
                 </rect>
               );
             })}
@@ -515,6 +690,9 @@ export function BlockPlanView({ project, dispatch, onError }: { project: Project
               </g>
             )}
             <defs>
+              <pattern id="void-hatch-dark" width={8} height={8} patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+                <line x1={0} y1={0} x2={0} y2={8} stroke="#8d96a0" strokeWidth={1} />
+              </pattern>
               <pattern id="void-hatch" width={8} height={8} patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
                 <line x1={0} y1={0} x2={0} y2={8} stroke="#fff" strokeWidth={2.5} opacity={0.7} />
               </pattern>
@@ -567,11 +745,11 @@ function TrayLabel({ blocks, X, Y }: { blocks: Block[]; X: (x: number) => number
   return <text data-ui x={X(b.x)} y={Y(b.y + b.h) - 8} fontSize={12} fill="#6b6d6e" pointerEvents="none">Not placed yet: drag into the footprint</text>;
 }
 
-function BlockLabel({ b, k, X, Y, voidHere }: { b: Block; k: number; X: (x: number) => number; Y: (y: number) => number; voidHere: boolean }) {
+function BlockLabel({ b, k, X, Y, voidHere, plain }: { b: Block; k: number; X: (x: number) => number; Y: (y: number) => number; voidHere: boolean; plain?: boolean }) {
   const w = b.w * k, h = b.h * k;
   if (w < 30 || h < 18) return null;
   const fs = Math.min(14, Math.max(10, Math.min(w, h) / 6));
-  const lines = wrap(splitDeptKey(b.dept)[1], Math.max(4, Math.floor((w * 0.9) / (fs * 0.56))), h > 70 ? 3 : h > 44 ? 2 : 1);
+  const lines = wrap(plain ? b.dept : splitDeptKey(b.dept)[1], Math.max(4, Math.floor((w * 0.9) / (fs * 0.56))), h > 70 ? 3 : h > 44 ? 2 : 1);
   const showArea = h > lines.length * fs * 1.2 + fs;
   const lh = fs * 1.15;
   const total = lines.length + (showArea ? 1 : 0);
@@ -590,6 +768,44 @@ function BlockLabel({ b, k, X, Y, voidHere }: { b: Block; k: number; X: (x: numb
  * the treads of both flights, the well between them, the floor and half landings, and a walking line with an arrow
  * up the first flight. The name sits on the floor landing when it fits.
  */
+/**
+ * A department opened into its rooms: a dashed outline round them (drag it to move them all) and each room in the
+ * department's colour with its name and area; a void hatched.
+ */
+function DeptRooms({ dept, rooms, spaces, colour, X, Y, k, sel, flagged, onGroup, onRoom, selectedDept }: {
+  dept: string; rooms: RoomBlock[]; spaces: Map<string, Space>; colour: string; X: (x: number) => number; Y: (y: number) => number; k: number;
+  sel: Sel; flagged: Set<string>; onGroup: (e: RPointerEvent) => void; onRoom: (e: RPointerEvent, r: RoomBlock) => void; selectedDept: boolean;
+}) {
+  if (!rooms.length) return null;
+  const bb = bounds(rooms.flatMap(corners));
+  const pad = 0.6;
+  return (
+    <g>
+      <rect x={X(bb.x - pad)} y={Y(bb.y + bb.h + pad)} width={(bb.w + 2 * pad) * k} height={(bb.h + 2 * pad) * k} rx={4} fill={colour} fillOpacity={0.08}
+        stroke={colour} strokeWidth={selectedDept ? 2.5 : 1.5} strokeDasharray="6 4" style={{ cursor: 'grab' }} onPointerDown={onGroup}>
+        <title>{`${splitDeptKey(dept)[1]}: drag to move all its rooms`}</title>
+      </rect>
+      {k * bb.w > 60 && <text x={X(bb.x - pad) + 3} y={Y(bb.y + bb.h + pad) - 4} fontSize={11} fontWeight={700} fill={C.ink} pointerEvents="none">{splitDeptKey(dept)[1]}</text>}
+      {rooms.map((r) => {
+        const s = spaces.get(r.space);
+        const name = s ? roomName(s, r) : r.space;
+        const isSel = !!sel && 'room' in sel && sel.room === roomKey(r);
+        const bad = flagged.has(`${dept} › ${name}`);
+        return (
+          <g key={roomKey(r)} onPointerDown={(e) => onRoom(e, r)} style={{ cursor: 'grab' }}>
+            <rect x={X(r.x)} y={Y(r.y + r.h)} width={r.w * k} height={r.h * k} fill={r.void ? '#fff' : colour} fillOpacity={r.void ? 0.6 : 0.9}
+              stroke={bad ? C.red : r.void ? colour : '#fff'} strokeWidth={bad ? 2.5 : 1.2} strokeDasharray={r.void ? '4 3' : undefined} />
+            {r.void && <rect x={X(r.x)} y={Y(r.y + r.h)} width={r.w * k} height={r.h * k} fill="url(#void-hatch-dark)" pointerEvents="none" />}
+            <BlockLabel b={{ dept: name, level: r.level, x: r.x, y: r.y, w: r.w, h: r.h }} k={k} X={X} Y={Y} voidHere={false} plain />
+            {isSel && <rect data-ui x={X(r.x) - 2} y={Y(r.y + r.h) - 2} width={r.w * k + 4} height={r.h * k + 4} fill="none" stroke={C.navy} strokeWidth={2.5} pointerEvents="none" />}
+            <title>{`${name}: ${m2(r.w * r.h)}, ${len(r.w)} × ${len(r.h)}`}</title>
+          </g>
+        );
+      })}
+    </g>
+  );
+}
+
 function CoreShape({ c, X, Y, k, sel, onDown, floorHeight, radius }: {
   c: Core; X: (x: number) => number; Y: (y: number) => number; k: number; sel: boolean; onDown: (e: RPointerEvent) => void; floorHeight: number; radius: number;
 }) {
@@ -666,7 +882,8 @@ function FootprintHandles({ pts, X, Y, k, onCorner, onSide, onAdd }: {
   );
 }
 
-function FootprintCard({ option, levelId, drawing, onRect, onDraw, onCopy, onEdit }: {
+function FootprintCard({ option, levelId, drawing, onRect, onDraw, onCopy, onEdit, children }: {
+  children?: ReactNode;
   option: DesignOption; levelId: string; drawing: boolean;
   onRect: (w: number, d: number, all: boolean) => void; onDraw: () => void; onCopy: () => void; onEdit: () => void;
 }) {
@@ -696,12 +913,15 @@ function FootprintCard({ option, levelId, drawing, onRect, onDraw, onCopy, onEdi
         <button className="btn small quiet" onClick={onCopy} disabled={!fp || option.levels.length < 2}>Copy to every level</button>
       </div>
       <p className="small-note">A rectangle typed in, or an outline drawn corner by corner. To reshape it, click the footprint on
-        the plan and drag its corners and sides. Importing a site outline comes later (Q27).</p>
+        the plan and drag its corners and sides. For a site outline or a Revit plan, use an underlay.</p>
+      <details className="look"><summary>Look: corners, line and fill</summary>{children}</details>
     </div>
   );
 }
 
-function SelectedCard({ block, core, footprint, level, levels, colour, planRadius, voidArea, storeys, floorHeight, onBlock, onCore, onDeleteCore, onRedraw, onCopyFootprint, onRadiusEverywhere, onCoreRadiusEverywhere }: {
+function SelectedCard({ block, core, footprint, level, levels, colour, planRadius, voidArea, storeys, floorHeight, onBlock, onCore, onDeleteCore, onRedraw, onCopyFootprint, onRadiusEverywhere, onCoreRadiusEverywhere, room, onRoom, rooms, onOpenRooms, onCloseRooms }: {
+  room?: { r: RoomBlock; name: string; dept: string }; onRoom: (r: RoomBlock) => void;
+  rooms?: { open: boolean; count: number }; onOpenRooms: (dept: string) => void; onCloseRooms: (dept: string) => void;
   block?: Block; core?: Core; footprint?: Point[]; level: string; levels: number; colour: Map<string, string>; planRadius: number; voidArea: number;
   /** The selected block's height in the axon: now, by default (from the stacking), and the most it can be. */
   storeys?: { now: number; auto: number; max: number; voidOnly: boolean };
@@ -732,6 +952,21 @@ function SelectedCard({ block, core, footprint, level, levels, colour, planRadiu
       </div>
     );
   }
+  if (room) {
+    const area = room.r.w * room.r.h;
+    return (
+      <div className="card">
+        <h3>Selected</h3>
+        <div className="pick-title"><span className="chip" style={{ background: colour.get(room.dept) }} /><b>{room.name}</b></div>
+        <div className="stat"><span>{splitDeptKey(room.dept)[1]}, {level}</span><b>{m2(area)}</b></div>
+        {room.r.void
+          ? <p className="small-note">The void over a double-height room below: cut out of this floor's slab in the axon.</p>
+          : <BlockShape block={room.r} id={`${room.r.space}|${room.r.n}`} onBlock={onRoom} />}
+        <div className="acts"><button className="btn small quiet" onClick={() => onCloseRooms(room.dept)}>Show the department as one block</button></div>
+        <p className="small-note">Rooms are at their net area; the rest of the department's area is its circulation. They snap to each other, the blocks, cores, footprint and underlay.</p>
+      </div>
+    );
+  }
   if (block) {
     const area = block.w * block.h;
     return (
@@ -740,7 +975,7 @@ function SelectedCard({ block, core, footprint, level, levels, colour, planRadiu
         <div className="pick-title"><span className="chip" style={{ background: colour.get(block.dept) }} /><b>{splitDeptKey(block.dept)[1]}</b></div>
         <div className="stat"><span>On {level}</span><b>{m2(area)}</b></div>
         {voidArea > 0 && <div className="stat"><span>of which void</span><b>{m2(voidArea)}</b></div>}
-        <BlockShape block={block} onBlock={onBlock} />
+        {!rooms?.open && <BlockShape block={block} id={block.dept} onBlock={onBlock} />}
         <label className="stat radius-row"><span>Corner radius</span>
           <span><input className="radius" type="number" min={0} step={0.5} value={block.radius ?? ''} placeholder={String(planRadius)} aria-label="Corner radius for this block, m"
             onChange={(e) => { const t = e.target.value.trim(); const n = { ...block }; if (t === '') delete n.radius; else n.radius = Math.max(0, Number(t) || 0); onBlock(n); }} /> m</span>
@@ -768,7 +1003,15 @@ function SelectedCard({ block, core, footprint, level, levels, colour, planRadiu
           </label>
         )}
         {storeys?.voidOnly && <p className="small-note">All void here: it's over a double-height space below, so the axon cuts it out of this floor's slab.</p>}
-        {block.placed && <div className="acts"><button className="btn small quiet" onClick={() => onBlock(unplace(block))}>Back to the tray</button></div>}
+        {rooms && rooms.count > 0 && (
+          <div className="acts">
+            {rooms.open
+              ? <button className="btn small" onClick={() => onCloseRooms(block.dept)}>Show as one block</button>
+              : <button className="btn small" onClick={() => onOpenRooms(block.dept)} title="Shows the department as its rooms, each to move, stretch and snap">Open into {rooms.count} room{rooms.count === 1 ? '' : 's'}</button>}
+          </div>
+        )}
+        {rooms?.open && <p className="small-note">Drag the dashed outline to move all its rooms; click a room to move or reshape it.</p>}
+        {block.placed && !rooms?.open && <div className="acts"><button className="btn small quiet" onClick={() => onBlock(unplace(block))}>Back to the tray</button></div>}
         <p className="small-note">
           {block.placed ? 'Drag the handles' : 'Drag the east or south handle'} to change its shape, or type a width or depth;
           the area stays {m2(area)}. Its area follows the stacking and the net-to-gross factor.
@@ -832,7 +1075,7 @@ const PROPORTIONS: [string, number][] = [['1:1', 1], ['4:3', 4 / 3], ['3:2', 1.5
 const dims = (n: number) => String(Math.round(n * 10) / 10);
 
 /** A block's width and depth, typed (the other follows, keeping the area), proportions and a quarter turn. */
-function BlockShape({ block, onBlock }: { block: Block; onBlock: (b: Block) => void }) {
+function BlockShape<T extends Rect & { placed?: boolean }>({ block, id, onBlock }: { block: T; id: string; onBlock: (b: T) => void }) {
   const [w, setW] = useState(dims(block.w));
   const [d, setD] = useState(dims(block.h));
   /** The field being typed in keeps what's typed; the other one follows the block as it changes. */
@@ -841,7 +1084,7 @@ function BlockShape({ block, onBlock }: { block: Block; onBlock: (b: Block) => v
     if (typing !== 'w') setW(dims(block.w));
     if (typing !== 'd') setD(dims(block.h));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [block.dept, block.w, block.h]);
+  }, [id, block.w, block.h]);
   const area = block.w * block.h;
   const ratio = Math.max(block.w, block.h) / Math.min(block.w, block.h);
   // Live: the block changes as the number is typed or stepped, once it's a usable size.

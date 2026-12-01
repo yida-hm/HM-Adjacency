@@ -1,4 +1,5 @@
 import { syncBlocks } from './blockplan';
+import { syncRooms } from './rooms';
 import type { DesignOption, Level, Project, Space } from './types';
 
 /**
@@ -172,7 +173,7 @@ export function normaliseOption(project: Project, option: DesignOption): DesignO
   let next: DesignOption = { ...option, levels, stacking };
   if (Object.keys(spans).length) next.spans = spans; else delete next.spans;
   if (Object.keys(footprints).length) next.footprints = footprints; else delete next.footprints;
-  next = syncBlocks(project, next);
+  next = syncRooms(project, syncBlocks(project, next));
   return JSON.stringify(next) === JSON.stringify(option) ? option : next;
 }
 
